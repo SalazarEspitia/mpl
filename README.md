@@ -94,11 +94,11 @@ failed assertion), and **hung** when it is still running at the time limit.
 
 | Name | Branch on this fork | Commit | What it is |
 |---|---|---|---|
-| `main` | `main` | 73b576a61 | upstream `main` |
-| `base` | `cc261-base` | 5336a5cc4 | upstream `main` at ddb5b5c08 plus four fixes for other crashes of the same test program (see `stale-suspects/README.md`) |
-| `weak` | `cc-suspects-weakcells` | c08f29257 | `base` plus the weak-cells prototype, plus the EBR alignment change |
+| `main` | `main` at 73b576a61 | 73b576a61 | upstream `main` |
+| `base` | `cc261-base` before its rebase (`refs/history/cc261-base-pre-5677a38`) | 5336a5cc4 | upstream `main` at ddb5b5c08 plus four fixes for other crashes of the same test program (see `stale-suspects/README.md`) |
+| `weak` | `cc-suspects-weakcells` before its rebase (`refs/history/cc-suspects-weakcells-pre-5677a38`) | c08f29257 | `base` plus the weak-cells prototype, plus the EBR alignment change |
 | `weak0` | the parent of `weak` | f57e866d8 | `weak` without the EBR alignment change |
 | `hint` | `heapaddr-hint` | 757d675aa | `base` plus a measurement-only `MPL_HEAP_HINT` |
-| `ebr` | `gc-ebr-align` | fb5828e01 | upstream `main` plus the EBR alignment change |
+| `ebr` | `gc-ebr-align` before its rewrite (`refs/history/gc-ebr-align-v1`) | fb5828e01 | upstream `main` plus the EBR alignment change |
 
-I used AI coding assistants (large language models) to investigate this, write the scripts, and draft this description.
+I used AI coding assistants (large language models) to investigate this, help write the change, and draft this description. I've verified the change myself and reviewed it.

@@ -23,7 +23,7 @@ a wrong result. The weak-cells prototype (`cc-suspects-weakcells`) removes the c
   and `copySuspect` or `clear_suspect` reads it afterwards.
 
 **Why the base is `cc261-base` and not `main`.** On `main` this program crashes for several reasons at once.
-`cc261-base` is upstream `main` (ddb5b5c08) plus the proposed fix for #260, two fixes for the public
+`cc261-base` at 5336a5cc4 is upstream `main` (ddb5b5c08) plus the proposed fix for #260, two fixes for the public
 remembered set, and a write-barrier fix. With those in, what still crashes is the stale entries of #261 alone,
 so the comparison with weak cells changes one thing.
 

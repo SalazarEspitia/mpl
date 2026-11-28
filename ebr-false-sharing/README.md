@@ -23,7 +23,8 @@ very often and so enters and leaves EBR's quiescent state constantly) at 2, 3 an
 build, alternating, and compares medians of wall time, for two pairs of builds that differ only by that
 commit:
 
-- **weak cells**: the weak-cells branch one commit before the change (f57e866d8) against its tip (c08f29257).
+- **weak cells**: the weak-cells branch, before its rebase, one commit before the change (f57e866d8) against its tip
+  (c08f29257).
   The program runs right on both, so every run is timed. This is the pair behind the numbers below.
 - **main**: upstream `main` against `gc-ebr-align`. On `main` this program crashes in many runs for other
   reasons (#260), and only right runs are timed, so this pair may have little or nothing to compare.
