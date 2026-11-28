@@ -1,5 +1,10 @@
 # MPL runtime findings: evidence you can run
 
+**This branch is frozen (2026-11-28).** The evidence now lives in its own repository,
+[SalazarEspitia/mpl-evidence](https://github.com/SalazarEspitia/mpl-evidence), which has these folders and more, runs
+them on the same three platforms, and keeps every run's tables on its `results` branch. This branch stays as the record
+of the runs below; its workflow is turned off here.
+
 This branch holds nothing but small test programs, scripts, and a GitHub Actions workflow. Each folder is one
 finding about MPL's runtime: a claim, the program that shows it, and one command that runs it and prints a
 table. The workflow runs the same commands on Linux x86-64, Linux on Arm and macOS, so the results are there to
