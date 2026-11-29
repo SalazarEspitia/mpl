@@ -100,8 +100,8 @@ failed assertion), and **hung** when it is still running at the time limit.
 | Name | Branch on this fork | Commit | What it is |
 |---|---|---|---|
 | `main` | `main` at 73b576a61 | 73b576a61 | upstream `main` |
-| `base` | `cc261-base` before its rebase (`refs/history/cc261-base-pre-5677a38`) | 5336a5cc4 | upstream `main` at ddb5b5c08 plus four fixes for other crashes of the same test program (see `stale-suspects/README.md`) |
-| `weak` | `cc-suspects-weakcells` before its rebase (`refs/history/cc-suspects-weakcells-pre-5677a38`) | c08f29257 | `base` plus the weak-cells prototype, plus the EBR alignment change |
+| `base` | `cc261-base` before its rebases (`refs/history/cc261-base-pre-5677a38`; the branch is now on main 300aaf276) | 5336a5cc4 | upstream `main` at ddb5b5c08 plus four fixes for other crashes of the same test program (see `stale-suspects/README.md`) |
+| `weak` | `cc-suspects-weakcells` before its rebases (`refs/history/cc-suspects-weakcells-pre-5677a38`; the branch, fork PR 36, is now a10b92dc1, the same weak-cells commits rebased onto main 300aaf276) | c08f29257 | `base` plus the weak-cells prototype, plus the EBR alignment change |
 | `weak0` | the parent of `weak` | f57e866d8 | `weak` without the EBR alignment change |
 | `hint` | `heapaddr-hint` | 757d675aa | `base` plus a measurement-only `MPL_HEAP_HINT` |
 | `ebr` | `gc-ebr-align` before its rewrite (`refs/history/gc-ebr-align-v1`) | fb5828e01 | upstream `main` plus the EBR alignment change |

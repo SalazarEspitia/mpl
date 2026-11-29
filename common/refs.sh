@@ -2,8 +2,8 @@
 # Sourced by build.sh and lib.sh; the workflow's build matrix repeats the names.
 EV_REPO=${MPL_REPO:-https://github.com/SalazarEspitia/mpl}
 
-# (cc261-base and cc-suspects-weakcells were rebased onto main 5677a3830 later; the commits used here are kept
-# on the fork as refs/history/*-pre-5677a38.)
+# (cc261-base and cc-suspects-weakcells were rebased later, onto main 5677a3830 and on 2026-11-29 onto main 300aaf276;
+# the commits used here are kept on the fork as refs/history/*-pre-5677a38.)
 # name  branch                                             commit
 EV_REFS="
 base    refs/history/cc261-base-pre-5677a38                5336a5cc46110cb6523b87bb2c5856fd5165d7cc
