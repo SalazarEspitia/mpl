@@ -263,6 +263,19 @@ void HM_HHC_collectLocal(GC_state s, uint32_t desiredScope)
   }
   assert(minDepth == pollCurrentLocalScope(s));
 
+  {
+    extern uint64_t DP_collect, DP_done, DP_skipFloor, DP_skipOther;
+    __atomic_fetch_add(&DP_collect, 1, __ATOMIC_RELAXED);
+    if (minDepth == 0 || minOkay > minDepth || minDepth > thread->currentDepth) {
+      /* skipped while the thread's floor was the binding limit */
+      if (thread->minLocalCollectionDepth > max(desiredScope, minNoCC))
+        __atomic_fetch_add(&DP_skipFloor, 1, __ATOMIC_RELAXED);
+      else
+        __atomic_fetch_add(&DP_skipOther, 1, __ATOMIC_RELAXED);
+    } else {
+      __atomic_fetch_add(&DP_done, 1, __ATOMIC_RELAXED);
+    }
+  }
   if (minDepth == 0 ||
       minOkay > minDepth ||
       minDepth > thread->currentDepth)

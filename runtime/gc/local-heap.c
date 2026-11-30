@@ -19,6 +19,59 @@
 /************************/
 /* Function Definitions */
 /************************/
+/* Probe (test only, probe-dbg-collect): how often HM_ensureHierarchicalHeapAssurances
+ * runs, the time its debug chunk-list walks take, and what HM_HHC_collectLocal does
+ * (collections, skips because of the thread's minLocalCollectionDepth, other skips).
+ * Printed to stderr every 5 s (from whichever thread passes the mark) and at exit:
+ * "dbgprobe: t S eha N walk-ms W chunks K collect C done D skip-floor F skip-other O". */
+uint64_t DP_eha, DP_walkNs, DP_chunks, DP_collect, DP_done, DP_skipFloor, DP_skipOther;
+static uint64_t DP_start, DP_next;
+static uint64_t DP_now(void) {
+  struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+static void DP_print(uint64_t now) {
+  fprintf(stderr, "dbgprobe: t %.1f eha %llu walk-ms %llu chunks %llu collect %llu done %llu"
+          " skip-floor %llu skip-other %llu\n",
+          (double)(now - DP_start) / 1e9,
+          (unsigned long long)__atomic_load_n(&DP_eha, __ATOMIC_RELAXED),
+          (unsigned long long)(__atomic_load_n(&DP_walkNs, __ATOMIC_RELAXED) / 1000000),
+          (unsigned long long)__atomic_load_n(&DP_chunks, __ATOMIC_RELAXED),
+          (unsigned long long)__atomic_load_n(&DP_collect, __ATOMIC_RELAXED),
+          (unsigned long long)__atomic_load_n(&DP_done, __ATOMIC_RELAXED),
+          (unsigned long long)__atomic_load_n(&DP_skipFloor, __ATOMIC_RELAXED),
+          (unsigned long long)__atomic_load_n(&DP_skipOther, __ATOMIC_RELAXED));
+}
+static void DP_tick(void) {
+  uint64_t now = DP_now();
+  uint64_t zero = 0;
+  if (__atomic_load_n(&DP_start, __ATOMIC_RELAXED) == 0)
+    __atomic_compare_exchange_n(&DP_start, &zero, now, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+  uint64_t next = __atomic_load_n(&DP_next, __ATOMIC_RELAXED);
+  if (next == 0) {
+    __atomic_compare_exchange_n(&DP_next, &next, now + 5000000000ull, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+    return;
+  }
+  if (now >= next && __atomic_compare_exchange_n(&DP_next, &next, now + 5000000000ull, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+    DP_print(now);
+}
+static __attribute__((destructor)) void DP_report(void) { DP_print(DP_now()); }
+
+#if ASSERT
+static void DP_walk(GC_thread thread) {
+  uint64_t t0 = DP_now(), n = 0;
+  for (HM_HierarchicalHeap cursor = thread->hierarchicalHeap;
+       NULL != cursor;
+       cursor = cursor->nextAncestor)
+  {
+    HM_assertChunkListInvariants(HM_HH_getChunkList(cursor));
+    for (HM_chunk c = HM_getChunkListFirstChunk(HM_HH_getChunkList(cursor)); c != NULL; c = c->nextChunk) n++;
+  }
+  __atomic_fetch_add(&DP_walkNs, DP_now() - t0, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&DP_chunks, n, __ATOMIC_RELAXED);
+}
+#endif
+
 void HM_enterLocalHeap (GC_state s) {
   GC_thread thread = getThreadCurrent(s);
 
@@ -60,6 +113,8 @@ void HM_ensureHierarchicalHeapAssurances(
 
   /* fetch after management heap GC to make sure that I get the updated value */
   GC_thread thread = getThreadCurrent(s);
+  __atomic_fetch_add(&DP_eha, 1, __ATOMIC_RELAXED);
+  DP_tick();
 
   /* update hh before modification */
   HM_HH_updateValues(s, thread, s->frontier);
@@ -71,12 +126,7 @@ void HM_ensureHierarchicalHeapAssurances(
   }
 
 #if ASSERT
-  for (HM_HierarchicalHeap cursor = thread->hierarchicalHeap;
-       NULL != cursor;
-       cursor = cursor->nextAncestor)
-  {
-    HM_assertChunkListInvariants(HM_HH_getChunkList(cursor));
-  }
+  DP_walk(thread);
 #endif
 
   /* If we want to force a collection, then using a desired scope
@@ -151,12 +201,7 @@ void HM_ensureHierarchicalHeapAssurances(
   }
 
 #if ASSERT
-  for (HM_HierarchicalHeap cursor = thread->hierarchicalHeap;
-       NULL != cursor;
-       cursor = cursor->nextAncestor)
-  {
-    HM_assertChunkListInvariants(HM_HH_getChunkList(cursor));
-  }
+  DP_walk(thread);
 #endif
 
   assert((size_t)s->limitPlusSlop - (size_t)s->frontier >= bytesRequested);
