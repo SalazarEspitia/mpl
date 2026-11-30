@@ -488,6 +488,145 @@ static objptr *ME_nextField(GC_state s, struct ME_frame *f, objptr *op) {
   return NULL;
 }
 
+/* Probe (test only, i269-seqprobe): count the objects make_entangled and the
+ * debug traverseAndCheck expand, by layout, and check for each object that
+ * make_entangled expands that ME_nextField yields exactly the field addresses
+ * foreachObjptrInObject visits, in the same order. Counters and checks only;
+ * the traversal itself is unchanged. Printed to stderr at exit. */
+enum {
+  SP_NORMAL, SP_NORMAL_MIXED, SP_WEAK, SP_SEQ_PTRS, SP_SEQ_MIXED,
+  SP_SEQ_MULTI, SP_SEQ_EMPTY, SP_SEQ_NOPTRS, SP_STACK, SP_KINDS
+};
+static const char *SP_names[SP_KINDS] = {
+  "normal", "normal-mixed", "weak", "seq-ptrs-only", "seq-mixed",
+  "seq-multi-objptr", "seq-empty", "seq-no-objptrs", "stack"
+};
+static uint64_t SP_me[SP_KINDS];
+static uint64_t SP_tc[SP_KINDS];
+static uint64_t SP_meSeqFields, SP_meFields, SP_compared, SP_mismatch;
+static uint64_t SP_values, SP_valueDiffRaw, SP_valueMismatch;
+
+static int SP_kind(GC_state s, pointer p) {
+  GC_objectTypeTag tag;
+  uint16_t bnp, nop;
+  splitHeader(s, getRacyHeader(p), &tag, NULL, &bnp, &nop);
+  if (NORMAL_TAG == tag) return bnp > 0 && nop > 0 ? SP_NORMAL_MIXED : SP_NORMAL;
+  if (WEAK_TAG == tag) return SP_WEAK;
+  if (STACK_TAG == tag) return SP_STACK;
+  if (SEQUENCE_TAG == tag) {
+    if (0 == nop) return SP_SEQ_NOPTRS;
+    if (0 == getSequenceLength(p)) return SP_SEQ_EMPTY;
+    if (nop > 1) return SP_SEQ_MULTI;
+    return bnp > 0 ? SP_SEQ_MIXED : SP_SEQ_PTRS;
+  }
+  return SP_KINDS;
+}
+
+static void SP_count(uint64_t *counters, int kind) {
+  if (kind < SP_KINDS)
+    __atomic_fetch_add(&counters[kind], 1, __ATOMIC_RELAXED);
+}
+
+struct SP_list { objptr **a; objptr *v; size_t n, cap; };
+
+static void SP_append(struct SP_list *l, objptr *opp, objptr v) {
+  if (l->n == l->cap) {
+    l->cap = l->cap ? 2 * l->cap : 64;
+    l->a = (objptr **) realloc(l->a, l->cap * sizeof(objptr *));
+    l->v = (objptr *) realloc(l->v, l->cap * sizeof(objptr));
+    if (NULL == l->a || NULL == l->v) die("seqprobe: out of memory");
+  }
+  l->a[l->n] = opp;
+  l->v[l->n++] = v;
+}
+
+static void SP_appendField(
+  __attribute__((unused)) GC_state s,
+  objptr *opp,
+  objptr op,
+  void *env)
+{
+  SP_append((struct SP_list *) env, opp, op);
+}
+
+/* f is make_entangled's frame for p, just made by ME_pushExpanded. */
+static void SP_checkExpanded(GC_state s, struct ME_frame *f, pointer p) {
+  int kind = SP_kind(s, p);
+  SP_count(SP_me, kind);
+  /* v2 steps stacks with ME_nextField too, so they are compared as well. */
+
+  struct SP_list mine = {NULL, NULL, 0, 0}, theirs = {NULL, NULL, 0, 0};
+  struct ME_frame copy = *f;
+  objptr *opp;
+  objptr v = BOGUS_OBJPTR;
+  while (NULL != (opp = ME_nextField(s, &copy, &v)))
+    SP_append(&mine, opp, v);
+  struct GC_foreachObjptrClosure appendClosure =
+    {.fun = SP_appendField, .env = &theirs};
+  foreachObjptrInObject(s, p, &trueObjptrPredicateClosure, &appendClosure, FALSE);
+
+  __atomic_fetch_add(&SP_compared, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&SP_meFields, mine.n, __ATOMIC_RELAXED);
+  if (SP_SEQ_PTRS == kind || SP_SEQ_MIXED == kind || SP_SEQ_MULTI == kind)
+    __atomic_fetch_add(&SP_meSeqFields, mine.n, __ATOMIC_RELAXED);
+
+  bool same = mine.n == theirs.n;
+  for (size_t i = 0; same && i < mine.n; i++)
+    same = mine.a[i] == theirs.a[i];
+  /* Values: the same object, after forwarding (a field may be updated to
+   * the forwarded copy between the two reads). */
+  for (size_t i = 0; same && i < mine.n; i++) {
+    __atomic_fetch_add(&SP_values, 1, __ATOMIC_RELAXED);
+    if (mine.v[i] == theirs.v[i]) continue;
+    __atomic_fetch_add(&SP_valueDiffRaw, 1, __ATOMIC_RELAXED);
+    objptr a = mine.v[i], b = theirs.v[i];
+    while (hasFwdPtr(objptrToPointer(a, NULL))) a = getFwdPtr(objptrToPointer(a, NULL));
+    while (hasFwdPtr(objptrToPointer(b, NULL))) b = getFwdPtr(objptrToPointer(b, NULL));
+    if (a != b) {
+      __atomic_fetch_add(&SP_valueMismatch, 1, __ATOMIC_RELAXED);
+      if (SP_valueMismatch <= 10)
+        fprintf(stderr, "seqprobe: VALUE MISMATCH at %p field %zu: %p vs %p\n",
+                (void *) p, i, (void *) mine.v[i], (void *) theirs.v[i]);
+    }
+  }
+  if (!same) {
+    uint64_t k = __atomic_fetch_add(&SP_mismatch, 1, __ATOMIC_RELAXED);
+    if (k < 10) {
+      GC_objectTypeTag tag;
+      uint16_t bnp, nop;
+      splitHeader(s, getRacyHeader(p), &tag, NULL, &bnp, &nop);
+      fprintf(stderr,
+              "seqprobe: MISMATCH %s at %p: bytesNonObjptrs %u numObjptrs %u"
+              " length %llu: cursor %zu fields, foreach %zu\n",
+              kind < SP_KINDS ? SP_names[kind] : "?", (void *) p,
+              (unsigned) bnp, (unsigned) nop,
+              (unsigned long long)
+                (SEQUENCE_TAG == tag ? getSequenceLength(p) : 0),
+              mine.n, theirs.n);
+    }
+  }
+  free(mine.a); free(mine.v);
+  free(theirs.a); free(theirs.v);
+}
+
+static __attribute__((destructor)) void SP_report(void) {
+  fprintf(stderr, "seqprobe: make_entangled expanded:");
+  for (int i = 0; i < SP_KINDS; i++)
+    fprintf(stderr, " %s %llu", SP_names[i], (unsigned long long) SP_me[i]);
+  fprintf(stderr, "\nseqprobe: make_entangled fields %llu (in sequences %llu);"
+          " objects compared with foreachObjptrInObject %llu, mismatches %llu\n",
+          (unsigned long long) SP_meFields, (unsigned long long) SP_meSeqFields,
+          (unsigned long long) SP_compared, (unsigned long long) SP_mismatch);
+  fprintf(stderr, "seqprobe: values compared %llu, differing before forwarding %llu,"
+          " differing after forwarding %llu\n",
+          (unsigned long long) SP_values, (unsigned long long) SP_valueDiffRaw,
+          (unsigned long long) SP_valueMismatch);
+  fprintf(stderr, "seqprobe: traverseAndCheck expanded:");
+  for (int i = 0; i < SP_KINDS; i++)
+    fprintf(stderr, " %s %llu", SP_names[i], (unsigned long long) SP_tc[i]);
+  fprintf(stderr, "\n");
+}
+
 #if ASSERT
 void traverseAndCheck(
   GC_state s,
@@ -536,6 +675,7 @@ void traverseAndCheck(
       assert (ES_contains(NULL, obj));
     }
     else {
+      SP_count(SP_tc, SP_kind(s, p));
       ME_pushExpanded(s, &st, f, p, actualUnpinDepth);
     }
   }
@@ -665,10 +805,12 @@ static __attribute__((noinline)) void make_entangled(
       else {
         /* Pin the fields first, then (when this frame has no more fields)
          * the object. The unpin depth of what's reachable may be smaller. */
+        size_t spIndex = st.size;
         ME_pushExpanded(s, &st, f, p_ptr,
                         pinType(header) == PIN_NONE
                         ? f.unpinDepth
                         : min(f.unpinDepth, unpinDepthOfH(header)));
+        SP_checkExpanded(s, &(st.frames[spIndex]), p_ptr);
       }
     }
     else {
