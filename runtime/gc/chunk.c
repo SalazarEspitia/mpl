@@ -177,6 +177,9 @@ void writeChunkInfo(
 }
 
 
+uint64_t probeFreedWithSuspectsChunks = 0;
+uint64_t probeFreedWithSuspectsEntries = 0;
+
 void HM_freeChunkWithInfo(
   GC_state s,
   HM_chunk chunk,
@@ -187,6 +190,12 @@ void HM_freeChunkWithInfo(
    * collection frees an object has seen its entry and dropped it, or (a
    * concurrent collection) keeps the chunk instead. See ES_countSuspect. */
   assert(0 == chunk->numSuspects);
+  /* PROBE (local, not for merging): count chunks freed while suspect
+   * entries still point into them; printed by GC_done. */
+  if (0 != chunk->numSuspects) {
+    __atomic_add_fetch(&probeFreedWithSuspectsChunks, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&probeFreedWithSuspectsEntries, chunk->numSuspects, __ATOMIC_RELAXED);
+  }
 
   struct writeChunkInfoArgs args;
   if (NULL != f) {

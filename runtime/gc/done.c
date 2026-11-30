@@ -191,8 +191,14 @@ void displayHeartbeatStatistics(FILE *out, GC_state s) {
   fprintf(out, "\n");
 }
 
+extern uint64_t probeFreedWithSuspectsChunks;
+extern uint64_t probeFreedWithSuspectsEntries;
+
 void GC_done(GC_state s) {
   GC_PthreadAtExit(s);
+  fprintf(stderr, "probe: chunks freed with suspect entries %llu (entries %llu)\n",
+          (unsigned long long)__atomic_load_n(&probeFreedWithSuspectsChunks, __ATOMIC_RELAXED),
+          (unsigned long long)__atomic_load_n(&probeFreedWithSuspectsEntries, __ATOMIC_RELAXED));
 
   if (s->controls->heartbeatStats) {
     for (uint32_t proc = 0; proc < s->numberOfProcs; proc++) {
