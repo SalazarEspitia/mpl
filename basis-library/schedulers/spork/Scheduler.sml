@@ -990,6 +990,12 @@ struct
         HH.clearSuspectsAtDepth (t, d)
       else
         let
+          (* No local collection of depth d until the clear set is
+           * committed: with the set out of the heap, a collection there
+           * would move or free suspects without seeing their entries, and
+           * the clear below would write into freed or moved memory. *)
+          val oldMinDepth = HH.getMinLocalCollectionDepth t
+          val _ = HH.setMinLocalCollectionDepth (t, Int.max (oldMinDepth, d+1))
           val cs = HH.takeClearSetAtDepth (t, d)
           val count = HH.numChunksInClearSet cs
           (* val _ = print ("maybeParClearSuspectsAtDepth: " ^ Int.toString count ^ " chunks\n") *)
@@ -1020,6 +1026,7 @@ struct
           processLoop 0 numGrains;
           commitLoop 0;
           HH.deleteClearSet cs;
+          HH.setMinLocalCollectionDepth (t, oldMinDepth);
           maybeParClearSuspectsAtDepth (t, d) (* need to go again, just in case *)
         end
 
