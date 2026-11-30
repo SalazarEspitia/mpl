@@ -31,8 +31,37 @@ COMPILE_TIME_ASSERT(HM_remembered__object_is_the_last_word,
                       == sizeof(struct HM_remembered)
                     && sizeof(objptr) == sizeof(uint64_t));
 
+/* Visit the entries of a public chunk from p on, up to its frontier,
+ * waiting for any entry a writer has claimed (moved the frontier past) but
+ * not yet published, and reloading the frontier until the scan reaches it.
+ * Returns where the scan ended. */
+static pointer scanToFrontier(
+  GC_state s,
+  HM_chunk chunk,
+  pointer p,
+  HM_foreachDownptrClosure f)
+{
+  pointer frontier = __atomic_load_n(&chunk->frontier, __ATOMIC_RELAXED);
+  while (TRUE)
+  {
+    while (p < frontier && isPublishedEntry(p))
+    {
+      f->fun(s, (HM_remembered)p, f->env);
+      p += sizeof(struct HM_remembered);
+    }
+    frontier = __atomic_load_n(&chunk->frontier, __ATOMIC_RELAXED);
+    if (p >= frontier) {
+      return p;
+    }
+  }
+}
+
 /* Like HM_foreachPrivate, for chunks just taken from a public list, which
- * a writer may still be filling. */
+ * a writer may still be filling. Each chunk is scanned to its frontier,
+ * waiting for entries still being written: stopping at the first one, as
+ * HM_foreachPrivate does, would skip every published entry after it, and
+ * a caller that frees the chunks after the walk (CC_filterPinned) would
+ * lose them. */
 static void foreachInPoppedChunks(
   GC_state s,
   HM_chunkList chunkList,
@@ -41,13 +70,7 @@ static void foreachInPoppedChunks(
   HM_chunk chunk = HM_getChunkListFirstChunk(chunkList);
   while (chunk != NULL)
   {
-    pointer p = HM_getChunkStart(chunk);
-    pointer frontier = __atomic_load_n(&chunk->frontier, __ATOMIC_RELAXED);
-    while (p < frontier && isPublishedEntry(p))
-    {
-      f->fun(s, (HM_remembered)p, f->env);
-      p += sizeof(struct HM_remembered);
-    }
+    scanToFrontier(s, chunk, HM_getChunkStart(chunk), f);
     chunk = chunk->nextChunk;
   }
 }
@@ -109,20 +132,7 @@ void checkFishyChunks(GC_state s,
     while (i >= 0)
     {
       HM_chunk chunk = fishyChunks[i].chunk;
-      pointer p = fishyChunks[i].scanned;
-      pointer frontier = __atomic_load_n(&chunk->frontier, __ATOMIC_RELAXED);
-      while (TRUE)
-      {
-        while (p < frontier && isPublishedEntry(p))
-        {
-          f->fun(s, (HM_remembered)p, f->env);
-          p += sizeof(struct HM_remembered);
-        }
-        frontier = __atomic_load_n(&chunk->frontier, __ATOMIC_RELAXED);
-        if (p >= frontier) {
-          break;
-        }
-      }
+      pointer p = scanToFrontier(s, chunk, fishyChunks[i].scanned, f);
       if (p != fishyChunks[i].scanned) {
         fishyChunks[i].scanned = p;
         changed = true;
