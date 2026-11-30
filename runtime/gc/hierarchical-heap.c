@@ -22,6 +22,10 @@
 
 static void assertInvariants(GC_thread thread);
 
+/* probe-ccstate-stale (test only), defined before mergeCompletedCCs */
+static void CCSTALE_init(void);
+static void CCSTALE_initPack(ConcurrentPackage cp);
+
 /** Update representative/dependant pointers for the HH union-find tree.
   * The left heap is made the representative, and the right heap is made
   * dependant.
@@ -540,6 +544,8 @@ HM_HierarchicalHeap HM_HH_new(GC_state s, uint32_t depth)
   HM_HH_getConcurrentPack(hh)->ccstate = CC_UNREG;
   HM_HH_getConcurrentPack(hh)->bytesSurvivedLastCollection = 0;
   HM_HH_getConcurrentPack(hh)->bytesAllocatedSinceLastCollection = 0;
+  CCSTALE_init(); /* probe-ccstate-stale */
+  CCSTALE_initPack(HM_HH_getConcurrentPack(hh));
 
   // hh->representative = NULL;
   hh->ufNode = uf;
@@ -765,6 +771,286 @@ void splitHeapForCC(GC_state s, GC_thread thread) {
 }
 
 
+/* ======================================================================== */
+/* probe-ccstate-stale (test only, not for upstream)
+ *
+ * mergeCompletedCCs reads ccstate with a plain load; the CC thread publishes
+ * CC_DONE with a seq_cst store (CC_collectAtRoot). This probe makes a stale
+ * read after the check visible, without ordering anything on the merger's
+ * side:
+ *   - the CC thread, just before its CC_DONE store, writes (relaxed stores,
+ *     plain `str`) copies of the values the merger reads (the chunk list's
+ *     firstChunk, lastChunk, size, usedSize; numDependants, heightDependants;
+ *     bytesSurvivedLastCollection), a tick stamp, its procNumber, and last a
+ *     marker. HM_HH_new sets all of them to CCSTALE_SENT / 0 first.
+ *   - the merger, right after its unchanged plain ccstate load sees CC_DONE
+ *     (loop 1) and again before loop 2 reads a completed heap, loads (relaxed,
+ *     plain `ldr`, no fence) the marker, the copies, then the live fields.
+ * A marker != CCSTALE_MAGIC or a copy == CCSTALE_SENT: that load was satisfied
+ * before the CC's last stores reached it, after the merger saw CC_DONE. A
+ * fresh copy != the live field: the live load was stale. Both stale at once
+ * still shows (the copy is the sentinel), so a comparison can't hide one.
+ * Counts are per processor (relaxed adds into a padded slot); totals at exit.
+ */
+#define CCSTALE_MAGIC 0xcc57a1e0d0e5c0deULL
+#define CCSTALE_SENT  0x5e5e5e5e5e5e5e5eULL
+#define CCSTALE_MAXP 256
+#define CCSTALE_NF 7   /* first last size used ndeps hdeps surv */
+#define CCSTALE_NC (CCSTALE_NF + 2)  /* copies: + stamp, proc */
+#define CCSTALE_NW 3   /* loop 1 at CC_DONE; loop 2 same call; loop 2 earlier call */
+#define CCSTALE_NH 6
+
+static const char *CCSTALE_fieldName[CCSTALE_NC] =
+  {"first", "last", "size", "used", "ndeps", "hdeps", "surv", "stamp", "proc"};
+static const char *CCSTALE_whereName[CCSTALE_NW] =
+  {"loop1-at-done", "loop2-same-call", "loop2-earlier-call"};
+static const char *CCSTALE_histName[CCSTALE_NH] =
+  {"<1us", "<10us", "<100us", "<1ms", "<10ms", ">=10ms"};
+
+struct CCSTALE_counts {
+  uint64_t calls;
+  uint64_t tokens;
+  uint64_t l1Loads;
+  uint64_t l1Done;
+  uint64_t ccDone;
+  uint64_t changed[CCSTALE_NF];
+  uint64_t checked[CCSTALE_NW];
+  uint64_t notProbed[CCSTALE_NW];
+  uint64_t sameProc[CCSTALE_NW];
+  uint64_t anyStale[CCSTALE_NW];
+  uint64_t markerStale[CCSTALE_NW];
+  uint64_t copyStale[CCSTALE_NW][CCSTALE_NC];
+  uint64_t liveStale[CCSTALE_NW][CCSTALE_NF];
+  uint64_t hist[CCSTALE_NW][CCSTALE_NH];
+} __attribute__((aligned(128)));
+
+static struct CCSTALE_counts CCSTALE_cnt[CCSTALE_MAXP];
+static int CCSTALE_inited = 0;
+static long CCSTALE_printMax = 5;
+static uint64_t CCSTALE_printed = 0;
+
+#define CCSTALE_RLX_LOAD(x) __atomic_load_n(&(x), __ATOMIC_RELAXED)
+#define CCSTALE_RLX_STORE(x, v) __atomic_store_n(&(x), (v), __ATOMIC_RELAXED)
+#define CCSTALE_ADDN(x, n) __atomic_fetch_add(&(x), (n), __ATOMIC_RELAXED)
+#define CCSTALE_ADD(x) CCSTALE_ADDN(x, 1)
+
+static inline uint64_t CCSTALE_ticks(void) {
+#if defined(__aarch64__)
+  uint64_t v;
+  __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(v));
+  return v;
+#else
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec;
+#endif
+}
+
+static inline uint64_t CCSTALE_freq(void) {
+#if defined(__aarch64__)
+  uint64_t f;
+  __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(f));
+  return f;
+#else
+  return 1000000000ULL;
+#endif
+}
+
+static inline struct CCSTALE_counts *CCSTALE_slot(GC_state s) {
+  return &CCSTALE_cnt[((uint32_t)s->procNumber) % CCSTALE_MAXP];
+}
+
+static void CCSTALE_report(void) {
+  struct CCSTALE_counts t;
+  memset(&t, 0, sizeof(t));
+  for (int p = 0; p < CCSTALE_MAXP; p++) {
+    struct CCSTALE_counts *c = &CCSTALE_cnt[p];
+    t.calls += CCSTALE_RLX_LOAD(c->calls);
+    t.l1Loads += CCSTALE_RLX_LOAD(c->l1Loads);
+    t.l1Done += CCSTALE_RLX_LOAD(c->l1Done);
+    t.ccDone += CCSTALE_RLX_LOAD(c->ccDone);
+    for (int f = 0; f < CCSTALE_NF; f++)
+      t.changed[f] += CCSTALE_RLX_LOAD(c->changed[f]);
+    for (int w = 0; w < CCSTALE_NW; w++) {
+      t.checked[w] += CCSTALE_RLX_LOAD(c->checked[w]);
+      t.notProbed[w] += CCSTALE_RLX_LOAD(c->notProbed[w]);
+      t.sameProc[w] += CCSTALE_RLX_LOAD(c->sameProc[w]);
+      t.anyStale[w] += CCSTALE_RLX_LOAD(c->anyStale[w]);
+      t.markerStale[w] += CCSTALE_RLX_LOAD(c->markerStale[w]);
+      for (int f = 0; f < CCSTALE_NC; f++)
+        t.copyStale[w][f] += CCSTALE_RLX_LOAD(c->copyStale[w][f]);
+      for (int f = 0; f < CCSTALE_NF; f++)
+        t.liveStale[w][f] += CCSTALE_RLX_LOAD(c->liveStale[w][f]);
+      for (int h = 0; h < CCSTALE_NH; h++)
+        t.hist[w][h] += CCSTALE_RLX_LOAD(c->hist[w][h]);
+    }
+  }
+  fprintf(stderr,
+    "ccstale: cc-done stores %"PRIu64"; merge calls %"PRIu64"; loop-1 ccstate loads %"PRIu64", saw CC_DONE %"PRIu64"; tick freq %"PRIu64"\n",
+    t.ccDone, t.calls, t.l1Loads, t.l1Done, CCSTALE_freq());
+  fprintf(stderr, "ccstale: changed during the CC (a stale read would differ):");
+  for (int f = 0; f < CCSTALE_NF; f++)
+    fprintf(stderr, " %s %"PRIu64, CCSTALE_fieldName[f], t.changed[f]);
+  fprintf(stderr, "\n");
+  for (int w = 0; w < CCSTALE_NW; w++) {
+    fprintf(stderr,
+      "ccstale: %s checked %"PRIu64" (not probed %"PRIu64", same proc %"PRIu64") | stale any %"PRIu64" marker %"PRIu64" | copy",
+      CCSTALE_whereName[w], t.checked[w], t.notProbed[w], t.sameProc[w],
+      t.anyStale[w], t.markerStale[w]);
+    for (int f = 0; f < CCSTALE_NC; f++)
+      fprintf(stderr, " %s %"PRIu64, CCSTALE_fieldName[f], t.copyStale[w][f]);
+    fprintf(stderr, " | live");
+    for (int f = 0; f < CCSTALE_NF; f++)
+      fprintf(stderr, " %s %"PRIu64, CCSTALE_fieldName[f], t.liveStale[w][f]);
+    fprintf(stderr, " | cross-proc stamp-to-check");
+    for (int h = 0; h < CCSTALE_NH; h++)
+      fprintf(stderr, " %s %"PRIu64, CCSTALE_histName[h], t.hist[w][h]);
+    fprintf(stderr, "\n");
+  }
+}
+
+static void CCSTALE_init(void) {
+  if (__atomic_load_n(&CCSTALE_inited, __ATOMIC_ACQUIRE))
+    return;
+  int expected = 0;
+  if (!__atomic_compare_exchange_n(&CCSTALE_inited, &expected, 2, false,
+                                   __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    while (__atomic_load_n(&CCSTALE_inited, __ATOMIC_ACQUIRE) != 1) {}
+    return;
+  }
+  const char *v = getenv("MPL_CCSTALE_PRINT");
+  if (v != NULL) CCSTALE_printMax = atol(v);
+  atexit(CCSTALE_report);
+  fprintf(stderr, "ccstale: probe active\n");
+  __atomic_store_n(&CCSTALE_inited, 1, __ATOMIC_RELEASE);
+}
+
+static void CCSTALE_initPack(ConcurrentPackage cp) {
+  CCSTALE_RLX_STORE(cp->ccsExpect, 0);
+  CCSTALE_RLX_STORE(cp->ccsMarker, 0);
+  CCSTALE_RLX_STORE(cp->ccsFirst, CCSTALE_SENT);
+  CCSTALE_RLX_STORE(cp->ccsLast, CCSTALE_SENT);
+  CCSTALE_RLX_STORE(cp->ccsSize, CCSTALE_SENT);
+  CCSTALE_RLX_STORE(cp->ccsUsed, CCSTALE_SENT);
+  CCSTALE_RLX_STORE(cp->ccsNDeps, CCSTALE_SENT);
+  CCSTALE_RLX_STORE(cp->ccsHDeps, CCSTALE_SENT);
+  CCSTALE_RLX_STORE(cp->ccsSurv, CCSTALE_SENT);
+  CCSTALE_RLX_STORE(cp->ccsStamp, CCSTALE_SENT);
+  CCSTALE_RLX_STORE(cp->ccsProc, CCSTALE_SENT);
+  CCSTALE_RLX_STORE(cp->ccsSeenToken, 0);
+}
+
+/* The live values, read by the CC thread itself (its own writes). */
+void CCSTALE_snapshotOld(HM_HierarchicalHeap hh, struct CCSTALE_old *old) {
+  old->v[0] = (uint64_t)(uintptr_t)hh->chunkList.firstChunk;
+  old->v[1] = (uint64_t)(uintptr_t)hh->chunkList.lastChunk;
+  old->v[2] = (uint64_t)hh->chunkList.size;
+  old->v[3] = (uint64_t)hh->chunkList.usedSize;
+  old->v[4] = (uint64_t)hh->numDependants;
+  old->v[5] = (uint64_t)hh->heightDependants;
+  old->v[6] = (uint64_t)hh->concurrentPack.bytesSurvivedLastCollection;
+}
+
+/* CC side, just before the seq_cst CC_DONE store. */
+void CCSTALE_beforeDone(GC_state s, HM_HierarchicalHeap hh, struct CCSTALE_old *old) {
+  ConcurrentPackage cp = HM_HH_getConcurrentPack(hh);
+  struct CCSTALE_counts *c = CCSTALE_slot(s);
+  struct CCSTALE_old now;
+  CCSTALE_snapshotOld(hh, &now);
+  for (int f = 0; f < CCSTALE_NF; f++)
+    if (now.v[f] != old->v[f]) CCSTALE_ADD(c->changed[f]);
+  CCSTALE_ADD(c->ccDone);
+  CCSTALE_RLX_STORE(cp->ccsStamp, CCSTALE_ticks());
+  CCSTALE_RLX_STORE(cp->ccsProc, (uint64_t)s->procNumber);
+  CCSTALE_RLX_STORE(cp->ccsFirst, now.v[0]);
+  CCSTALE_RLX_STORE(cp->ccsLast, now.v[1]);
+  CCSTALE_RLX_STORE(cp->ccsSize, now.v[2]);
+  CCSTALE_RLX_STORE(cp->ccsUsed, now.v[3]);
+  CCSTALE_RLX_STORE(cp->ccsNDeps, now.v[4]);
+  CCSTALE_RLX_STORE(cp->ccsHDeps, now.v[5]);
+  CCSTALE_RLX_STORE(cp->ccsSurv, now.v[6]);
+  CCSTALE_RLX_STORE(cp->ccsMarker, CCSTALE_MAGIC);
+}
+
+/* Merger side. Loads only (relaxed = plain ldr), in this order: marker,
+ * copies, live fields, then the mutator's own ccsExpect/ccsSeenToken. The
+ * counting comes after all the loads. */
+static inline void CCSTALE_check(
+  GC_state s,
+  HM_HierarchicalHeap h,
+  int where,
+  uint64_t token)
+{
+  ConcurrentPackage cp = HM_HH_getConcurrentPack(h);
+  uint64_t m = CCSTALE_RLX_LOAD(cp->ccsMarker);
+  uint64_t cpy[CCSTALE_NC];
+  cpy[0] = CCSTALE_RLX_LOAD(cp->ccsFirst);
+  cpy[1] = CCSTALE_RLX_LOAD(cp->ccsLast);
+  cpy[2] = CCSTALE_RLX_LOAD(cp->ccsSize);
+  cpy[3] = CCSTALE_RLX_LOAD(cp->ccsUsed);
+  cpy[4] = CCSTALE_RLX_LOAD(cp->ccsNDeps);
+  cpy[5] = CCSTALE_RLX_LOAD(cp->ccsHDeps);
+  cpy[6] = CCSTALE_RLX_LOAD(cp->ccsSurv);
+  cpy[7] = CCSTALE_RLX_LOAD(cp->ccsStamp);
+  cpy[8] = CCSTALE_RLX_LOAD(cp->ccsProc);
+  uint64_t live[CCSTALE_NF];
+  live[0] = (uint64_t)(uintptr_t)CCSTALE_RLX_LOAD(h->chunkList.firstChunk);
+  live[1] = (uint64_t)(uintptr_t)CCSTALE_RLX_LOAD(h->chunkList.lastChunk);
+  live[2] = (uint64_t)CCSTALE_RLX_LOAD(h->chunkList.size);
+  live[3] = (uint64_t)CCSTALE_RLX_LOAD(h->chunkList.usedSize);
+  live[4] = (uint64_t)CCSTALE_RLX_LOAD(h->numDependants);
+  live[5] = (uint64_t)CCSTALE_RLX_LOAD(h->heightDependants);
+  live[6] = (uint64_t)CCSTALE_RLX_LOAD(cp->bytesSurvivedLastCollection);
+  uint64_t expect = CCSTALE_RLX_LOAD(cp->ccsExpect);
+  uint64_t seen = CCSTALE_RLX_LOAD(cp->ccsSeenToken);
+  uint64_t now = CCSTALE_ticks();
+
+  struct CCSTALE_counts *c = CCSTALE_slot(s);
+  if (where == 1 && seen != token) where = 2;
+  if (expect != CCSTALE_MAGIC) {
+    CCSTALE_ADD(c->notProbed[where]);
+    return;
+  }
+  CCSTALE_ADD(c->checked[where]);
+  bool any = false;
+  if (m != CCSTALE_MAGIC) { CCSTALE_ADD(c->markerStale[where]); any = true; }
+  for (int f = 0; f < CCSTALE_NC; f++) {
+    if (cpy[f] == CCSTALE_SENT) { CCSTALE_ADD(c->copyStale[where][f]); any = true; }
+  }
+  for (int f = 0; f < CCSTALE_NF; f++) {
+    if (cpy[f] != CCSTALE_SENT && cpy[f] != live[f]) {
+      CCSTALE_ADD(c->liveStale[where][f]); any = true;
+    }
+  }
+  if (cpy[8] == (uint64_t)s->procNumber) {
+    CCSTALE_ADD(c->sameProc[where]);
+  } else if (cpy[7] != CCSTALE_SENT && cpy[8] != CCSTALE_SENT) {
+    uint64_t f = CCSTALE_freq();
+    uint64_t dt = now - cpy[7];
+    uint64_t ns = (f == 0) ? 0 : (uint64_t)((double)dt * 1e9 / (double)f);
+    int h = ns < 1000 ? 0 : ns < 10000 ? 1 : ns < 100000 ? 2
+          : ns < 1000000 ? 3 : ns < 10000000 ? 4 : 5;
+    if (now < cpy[7]) h = 0;
+    CCSTALE_ADD(c->hist[where][h]);
+  }
+  if (any) {
+    CCSTALE_ADD(c->anyStale[where]);
+    if (CCSTALE_ADD(CCSTALE_printed) < (uint64_t)CCSTALE_printMax) {
+      fprintf(stderr,
+        "ccstale: STALE %s proc %u heap %p: marker %"PRIx64" | copy %"PRIx64" %"PRIx64" %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" stamp %"PRIu64" proc %"PRIu64
+        " | live %"PRIx64" %"PRIx64" %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" %"PRIu64" | now %"PRIu64"\n",
+        CCSTALE_whereName[where], s->procNumber, (void*)h, m,
+        cpy[0], cpy[1], cpy[2], cpy[3], cpy[4], cpy[5], cpy[6], cpy[7], cpy[8],
+        live[0], live[1], live[2], live[3], live[4], live[5], live[6], now);
+    }
+  }
+}
+
+static inline uint64_t CCSTALE_newToken(GC_state s) {
+  uint64_t n = CCSTALE_ADD(CCSTALE_slot(s)->tokens) + 1;
+  return ((uint64_t)(uint32_t)s->procNumber << 48) | (n & 0xffffffffffffULL);
+}
+
 void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
   // HM_HierarchicalHeap hh = thread->hierarchicalHeap;
 #if ASSERT
@@ -776,6 +1062,7 @@ void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
 
   size_t numMerged = 0;
   size_t numInProgress = 0;
+  uint64_t ccstaleToken = 0; /* probe-ccstate-stale */
 
   HM_HierarchicalHeap *cursor = &(hh->subHeapForCC);
   HM_HierarchicalHeap subhh = *cursor;
@@ -792,6 +1079,11 @@ void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
       continue;
     }
 
+    /* probe-ccstate-stale: right after the unchanged plain load saw CC_DONE */
+    CCSTALE_check(s, subhh, 0, 0);
+    if (0 == ccstaleToken) ccstaleToken = CCSTALE_newToken(s);
+    HM_HH_getConcurrentPack(subhh)->ccsSeenToken = ccstaleToken;
+
     /** Otherwise, CC on this subheap is done. Put it in the "completed" chain,
       * to be merged as soon as all subheap CCs have completed.
       */
@@ -807,6 +1099,14 @@ void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
 
     subhh = next;
     numMerged++;
+  }
+
+  /* probe-ccstate-stale: counts of the loop above, after its loads */
+  {
+    struct CCSTALE_counts *c = CCSTALE_slot(s);
+    CCSTALE_ADD(c->calls);
+    CCSTALE_ADDN(c->l1Loads, (uint64_t)(numMerged + numInProgress));
+    CCSTALE_ADDN(c->l1Done, (uint64_t)numMerged);
   }
 
 #if ASSERT
@@ -826,6 +1126,10 @@ void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
     HM_HierarchicalHeap completed = hh->subHeapCompletedCC;
     while (completed != NULL) {
       HM_HierarchicalHeap next = completed->subHeapCompletedCC;
+
+      /* probe-ccstate-stale: before this loop's first read of `completed` */
+      if (0 == ccstaleToken) ccstaleToken = CCSTALE_newToken(s);
+      CCSTALE_check(s, completed, 1, ccstaleToken);
       
       /* consider using max instead of addition */
       HM_HH_getConcurrentPack(hh)->bytesSurvivedLastCollection +=
@@ -1243,6 +1547,7 @@ Bool HM_HH_registerCont(
 
   CC_clearStack(s, HM_HH_getConcurrentPack(hh));
   assert(HM_HH_getConcurrentPack(hh)->ccstate == CC_UNREG);
+  HM_HH_getConcurrentPack(hh)->ccsExpect = CCSTALE_MAGIC; /* probe-ccstate-stale */
   __atomic_store_n(&(HM_HH_getConcurrentPack(hh)->ccstate), CC_REG, __ATOMIC_SEQ_CST);
   // HM_HH_getConcurrentPack(hh)->ccstate = CC_REG;
 

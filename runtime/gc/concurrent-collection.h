@@ -62,6 +62,26 @@ typedef struct ConcurrentPackage {
   size_t bytesAllocatedSinceLastCollection;
   size_t bytesSurvivedLastCollection;
 
+  /** probe-ccstate-stale (test only, not for upstream): see CCSTALE_* in
+    * hierarchical-heap.c. The pad keeps the probe's words off the cache line
+    * of ccstate (128 bytes: Apple cores' line size), so that the merger's
+    * load of the marker can't be served by the same line fill as its load of
+    * ccstate.
+    */
+  char ccsPad[128];
+  uint64_t ccsExpect;   /* mutator, at registration: CCSTALE_MAGIC */
+  uint64_t ccsMarker;   /* CC: CCSTALE_MAGIC, its last plain store before CC_DONE */
+  uint64_t ccsFirst;    /* CC: copies of the values the merger reads, */
+  uint64_t ccsLast;     /*   written just before ccsMarker. CCSTALE_SENT */
+  uint64_t ccsSize;     /*   until then (HM_HH_new). */
+  uint64_t ccsUsed;
+  uint64_t ccsNDeps;
+  uint64_t ccsHDeps;
+  uint64_t ccsSurv;
+  uint64_t ccsStamp;    /* CC: counter ticks just before the copies */
+  uint64_t ccsProc;     /* CC: its procNumber */
+  uint64_t ccsSeenToken; /* merger: the call of mergeCompletedCCs that saw CC_DONE */
+
   /** To avoid races with other processor adding to the remset (writebarrier or
     * promotions).
     */

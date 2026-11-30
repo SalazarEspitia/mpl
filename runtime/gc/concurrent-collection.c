@@ -537,6 +537,9 @@ void CC_collectAtRoot(GC_state s, pointer threadp, pointer hhp) {
   }
 #endif
 
+  struct CCSTALE_old ccstaleOld; /* probe-ccstate-stale */
+  CCSTALE_snapshotOld(heap, &ccstaleOld);
+
   size_t beforeSize = HM_getChunkListSize(HM_HH_getChunkList(heap));
   size_t live = 0;
   size_t numObjectsMarked = 0;
@@ -554,6 +557,9 @@ void CC_collectAtRoot(GC_state s, pointer threadp, pointer hhp) {
     live,
     100.0 * (1.0 - (double)live / (double)afterSize),
     numObjectsMarked);
+
+  /* probe-ccstate-stale: copies and marker, the last plain stores before CC_DONE */
+  CCSTALE_beforeDone(s, heap, &ccstaleOld);
 
   // HM_HH_getConcurrentPack(heap)->ccstate = CC_UNREG;
   __atomic_store_n(&(HM_HH_getConcurrentPack(heap)->ccstate), CC_DONE, __ATOMIC_SEQ_CST);

@@ -120,6 +120,13 @@ static inline HM_chunkList HM_HH_getSuspects(HM_HierarchicalHeap hh)
 
 HM_HierarchicalHeap HM_HH_new(GC_state s, uint32_t depth);
 
+/* probe-ccstate-stale (test only, not for upstream) */
+struct CCSTALE_old {
+  uint64_t v[7];
+};
+void CCSTALE_snapshotOld(HM_HierarchicalHeap hh, struct CCSTALE_old *old);
+void CCSTALE_beforeDone(GC_state s, HM_HierarchicalHeap hh, struct CCSTALE_old *old);
+
 uint32_t HM_HH_getDepth(HM_HierarchicalHeap hh);
 
 bool HM_HH_isLevelHead(HM_HierarchicalHeap hh);
