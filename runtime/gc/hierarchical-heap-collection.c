@@ -1428,6 +1428,19 @@ void addEntangledToRemSet(
   }
 }
 
+/* Probe (test only, probe-lgc-scan-once-v2): LGC_markAndScan calls and
+ * skipped scans, by caller (0 keeping path, 1 dropping branch), printed at
+ * exit. */
+static __thread int LP_caller = 0;
+static uint64_t LP_calls[2], LP_skipped[2], LP_keepPinDown;
+static __attribute__((destructor)) void LP_report(void) {
+  fprintf(stderr, "lgcprobe: markAndScan keep calls %llu skipped %llu (PIN_DOWN %llu);"
+          " drop calls %llu skipped %llu\n",
+          (unsigned long long) LP_calls[0], (unsigned long long) LP_skipped[0],
+          (unsigned long long) LP_keepPinDown,
+          (unsigned long long) LP_calls[1], (unsigned long long) LP_skipped[1]);
+}
+
 void LGC_markAndScan(
     GC_state s,
     HM_remembered remElem,
@@ -1451,6 +1464,11 @@ void LGC_markAndScan(
    * alone says nothing about this object. */
   assert(!CC_isPointerMarked(p) || chunk->pinnedDuringCollection);
   bool alreadyScanned = chunk->pinnedDuringCollection && CC_isPointerMarked(p);
+  __atomic_fetch_add(&LP_calls[LP_caller], 1, __ATOMIC_RELAXED);
+  if (0 == LP_caller && pinType(getHeader(p)) == PIN_DOWN)
+    __atomic_fetch_add(&LP_keepPinDown, 1, __ATOMIC_RELAXED);
+  if (alreadyScanned)
+    __atomic_fetch_add(&LP_skipped[LP_caller], 1, __ATOMIC_RELAXED);
   addEntangledToRemSet(s, op, opDepth, args);
 
   if (!isObjptrInToSpace(op, args) && !chunk->pinnedDuringCollection)
@@ -1651,8 +1669,11 @@ void tryUnpinOrKeepPinned(GC_state s, HM_remembered remElem, void *rawArgs)
        * entangled entry (addEntangledToRemSet), as for any PIN_ANY object this
        * collection reaches. The entry itself can still go.
        */
-      if (pinType(getHeader(objptrToPointer(op, NULL))) == PIN_ANY)
+      if (pinType(getHeader(objptrToPointer(op, NULL))) == PIN_ANY) {
+        LP_caller = 1;
         LGC_markAndScan(s, remElem, rawArgs);
+        LP_caller = 0;
+      }
 
       return;
     }
