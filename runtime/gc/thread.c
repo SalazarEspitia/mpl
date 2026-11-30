@@ -72,6 +72,11 @@ void GC_HH_setMinLocalCollectionDepth(GC_state s, pointer threadp, Word32 depth)
   thread->minLocalCollectionDepth = depth;
 }
 
+Word32 GC_HH_getMinLocalCollectionDepth(GC_state s, pointer threadp) {
+  GC_thread thread = threadObjptrToStruct(s, pointerToObjptr(threadp, NULL));
+  return thread->minLocalCollectionDepth;
+}
+
 void GC_HH_mergeThreads(GC_state s, pointer threadp, pointer childp) {
   enter(s);
 

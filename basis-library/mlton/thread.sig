@@ -49,6 +49,7 @@ signature MLTON_THREAD =
           val getDepth : thread -> int
           val setDepth : thread * int -> unit
           val setMinLocalCollectionDepth : thread * int -> unit
+          val getMinLocalCollectionDepth : thread -> int
 
           (*force the runtime to create a hh for the left child*)
           val forceLeftHeap : int * thread -> unit
