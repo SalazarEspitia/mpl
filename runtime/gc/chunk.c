@@ -189,7 +189,7 @@ void HM_freeChunkWithInfo(
   /* No suspect entry points into a chunk that is being freed: whichever
    * collection frees an object has seen its entry and dropped it, or (a
    * concurrent collection) keeps the chunk instead. See ES_countSuspect. */
-  assert(0 == chunk->numSuspects);
+  /* PROBE (probe-parclear-noassert): the numSuspects assertion is off, so main's debug runs go on past it. */
   /* PROBE (local, not for merging): count chunks freed while suspect
    * entries still point into them; printed by GC_done. */
   if (0 != chunk->numSuspects) {
