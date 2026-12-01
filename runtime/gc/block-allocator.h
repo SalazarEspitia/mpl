@@ -178,10 +178,15 @@ typedef struct GlobalBlockAllocator {
   atomic_size_t numBlocksFreed[NUM_BLOCK_PURPOSES];
 
   /** Blocks in use, as the processors have reported them in batches (see
-    * unpublishedBlocks), plus megablocks, which are counted exactly. Within
-    * numberOfProcs * (BLOCKS_IN_USE_BATCH - 1) blocks of the true count.
-    * maxBlocksInUse is the most it has been, within the same bound of the
-    * true peak. */
+    * unpublishedBlocks), plus megablocks, which are added after they are
+    * taken and subtracted before they are given back. Never above the true
+    * count by more than numberOfProcs * (BLOCKS_IN_USE_BATCH - 1) blocks; it
+    * can be below it by that much plus any megablock being taken or freed at
+    * that moment. maxBlocksInUse is the most it has been: never above the
+    * true peak by more than the same number of blocks, and below it by at
+    * most that much plus the megablocks being taken or freed at the true
+    * peak. (A block freed by another processor than its owner counts as in
+    * use until the owner takes it back.) */
   atomic_size_t numBlocksInUse;
   atomic_size_t maxBlocksInUse;
 
@@ -251,8 +256,9 @@ size_t queryBlocksInUse(GC_state s);
   * counting each superblock's header block. */
 size_t queryBlocksMapped(GC_state s);
 
-/** The most blocks in use so far, within
-  * numberOfProcs * (BLOCKS_IN_USE_BATCH - 1) blocks. */
+/** The most blocks in use so far: never above the true peak by more than
+  * numberOfProcs * (BLOCKS_IN_USE_BATCH - 1) blocks; below it by at most
+  * that plus any megablock being taken or freed at the peak. */
 size_t queryMaxBlocksInUse(GC_state s);
 
 Sampler newBlockUsageSampler(GC_state s);

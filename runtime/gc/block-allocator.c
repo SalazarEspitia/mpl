@@ -47,7 +47,16 @@ static inline void ownerCountAddRelease(size_t *counter, size_t n) {
 /* Keeping a peak needs a count of blocks in use that all processors
  * update. To keep the shared atomic off the allocation path, each
  * processor's allocator counts its own changes and adds them to the
- * shared count once they reach BLOCKS_IN_USE_BATCH blocks either way. */
+ * shared count once they reach BLOCKS_IN_USE_BATCH blocks either way.
+ *
+ * Megablocks are added directly, and only while they are held: after a
+ * megablock is taken (from the size-class list or from mmap), and before
+ * it is given back (to the list or to the system). So the shared count
+ * never includes a megablock that another processor can take, and it is
+ * never above the true count by more than the processors' unpublished
+ * blocks, numberOfProcs * (BLOCKS_IN_USE_BATCH - 1). It can be below the
+ * true count by that much plus the megablocks being taken or freed at that
+ * moment. */
 static void addBlocksInUse(GC_state s, long delta) {
   GlobalBlockAllocator global = s->blockAllocatorGlobal;
   size_t now =
@@ -499,6 +508,9 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
     "Freeing megablock of %zu blocks",
     nb);
 
+  /* Before the megablock can be reused or unmapped: see addBlocksInUse. */
+  addBlocksInUse(s, -(long)nb);
+
   if (sizeClass >= s->controls->megablockThreshold) {
     GC_release((pointer)mb, s->controls->blockSize * mb->numBlocks);
     LOG(LM_CHUNK_POOL, LL_INFO,
@@ -508,7 +520,6 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
       
     atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_release);
     atomic_fetch_add_explicit(&(global->numBlocksReleased), nb, memory_order_release);
-    addBlocksInUse(s, -(long)nb);
     return;
   }
 
@@ -520,7 +531,6 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
   pthread_mutex_unlock(&(global->megaBlockLock));
 
   atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_release);
-  addBlocksInUse(s, -(long)nb);
   return;
 }
 
