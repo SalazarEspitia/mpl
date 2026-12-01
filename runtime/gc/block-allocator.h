@@ -261,6 +261,9 @@ size_t queryBlocksMapped(GC_state s);
   * that plus any megablock being taken or freed at the peak. */
 size_t queryMaxBlocksInUse(GC_state s);
 
+/* PROBE ONLY (tests/fork-24-26-count) */
+void probeReport(FILE *out, GC_state s);
+
 Sampler newBlockUsageSampler(GC_state s);
 
 #endif
