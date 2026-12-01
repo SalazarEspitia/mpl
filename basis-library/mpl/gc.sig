@@ -14,9 +14,14 @@ sig
    *)
   val currentHeapSize: unit -> IntInf.int
 
-  (* The most currentHeapSize has been so far. To keep the cost off
-   * allocation, each processor reports its changes in batches of 32 blocks,
-   * so this can be off either way by up to 31 blocks per processor.
+  (* The most the heap has held so far, in bytes, counted in batches: to
+   * keep the cost off allocation, each processor reports its changes in
+   * batches of 32 blocks, so this is within 31 blocks per processor of the
+   * peak, either way, and can read below currentHeapSize. The peak is of
+   * the blocks as the allocator records them; while blocks are being
+   * allocated or freed, that can differ from what is held by up to 64
+   * blocks per processor (by default), and leaves out a larger allocation
+   * still being made or freed.
    *)
   val maxHeapSize: unit -> IntInf.int
 

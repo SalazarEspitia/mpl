@@ -178,10 +178,24 @@ typedef struct GlobalBlockAllocator {
   atomic_size_t numBlocksFreed[NUM_BLOCK_PURPOSES];
 
   /** Blocks in use, as the processors have reported them in batches (see
-    * unpublishedBlocks), plus megablocks, which are counted exactly. Within
-    * numberOfProcs * (BLOCKS_IN_USE_BATCH - 1) blocks of the true count.
-    * maxBlocksInUse is the most it has been, within the same bound of the
-    * true peak. */
+    * unpublishedBlocks), plus megablocks, which are added directly.
+    *
+    * What is counted: a block is in use from when its allocator records it
+    * until it records its free. A superblock's block is recorded by its
+    * owner (noteBlocksInUse) right after taking it and right after giving
+    * it back; a block freed by another processor counts until its owner
+    * takes it back. A megablock is recorded after it is taken (from its
+    * list or from mmap) and until just before it is given back (to its list
+    * or to the system). So no block is counted while another processor can
+    * take it, and none is counted twice.
+    *
+    * numBlocksInUse is within numberOfProcs * (BLOCKS_IN_USE_BATCH - 1)
+    * blocks of that count, either way, and maxBlocksInUse, the most it has
+    * been, within the same of its peak. The recorded count differs from the
+    * blocks actually held only while an allocation or a free is under way:
+    * by up to one superblock size class (2^(superblockThreshold-1) blocks)
+    * per processor, either way, and a megablock being taken or freed is
+    * left out of it, never counted extra. */
   atomic_size_t numBlocksInUse;
   atomic_size_t maxBlocksInUse;
 
@@ -251,8 +265,9 @@ size_t queryBlocksInUse(GC_state s);
   * counting each superblock's header block. */
 size_t queryBlocksMapped(GC_state s);
 
-/** The most blocks in use so far, within
-  * numberOfProcs * (BLOCKS_IN_USE_BATCH - 1) blocks. */
+/** The most blocks in use so far (maxBlocksInUse): within
+  * numberOfProcs * (BLOCKS_IN_USE_BATCH - 1) blocks of the peak of the
+  * blocks as their allocators record them; see numBlocksInUse. */
 size_t queryMaxBlocksInUse(GC_state s);
 
 Sampler newBlockUsageSampler(GC_state s);
