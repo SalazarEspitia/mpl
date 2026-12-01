@@ -49,7 +49,13 @@ static inline void ownerCountAddRelease(size_t *counter, size_t n) {
 /* Keeping a peak needs a count of blocks in use that all processors
  * update. To keep the shared atomic off the allocation path, each
  * processor's allocator counts its own changes and adds them to the
- * shared count once they reach BLOCKS_IN_USE_BATCH blocks either way. */
+ * shared count once they reach BLOCKS_IN_USE_BATCH blocks either way.
+ *
+ * Megablocks are added directly: after a megablock is taken (from its
+ * size-class list or from mmap), and subtracted before it is given back
+ * (to the list or to the system). So no block is ever counted while
+ * another processor can take it, and none is counted twice; see
+ * numBlocksInUse in block-allocator.h for what the count is. */
 static void addBlocksInUse(GC_state s, long delta) {
   GlobalBlockAllocator global = s->blockAllocatorGlobal;
   size_t now =
@@ -501,6 +507,9 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
     "Freeing megablock of %zu blocks",
     nb);
 
+  /* Before the megablock can be reused or unmapped: see addBlocksInUse. */
+  addBlocksInUse(s, -(long)nb);
+
   if (sizeClass >= s->controls->megablockThreshold) {
     /* Count the free and the release before the memory goes back to the OS:
      * once it is unmapped, another processor can map it again and count it,
@@ -513,7 +522,6 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
       "Released large allocation of %zu blocks (unmap threshold: %zu)",
       nb,
       (size_t)1 << (s->controls->megablockThreshold - 1));
-    addBlocksInUse(s, -(long)nb);
     return;
   }
 
@@ -529,7 +537,6 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
   global->megaBlockSizeClass[mbClass].firstMegaBlock = mb;
   pthread_mutex_unlock(&(global->megaBlockLock));
 
-  addBlocksInUse(s, -(long)nb);
   return;
 }
 
