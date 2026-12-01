@@ -798,14 +798,14 @@ void splitHeapForCC(GC_state s, GC_thread thread) {
 #define CCSTALE_NF 7   /* first last size used ndeps hdeps surv */
 #define CCSTALE_NC (CCSTALE_NF + 2)  /* copies: + stamp, proc */
 #define CCSTALE_NW 3   /* loop 1 at CC_DONE; loop 2 same call; loop 2 earlier call */
-#define CCSTALE_NH 6
+#define CCSTALE_NH 7
 
 static const char *CCSTALE_fieldName[CCSTALE_NC] =
   {"first", "last", "size", "used", "ndeps", "hdeps", "surv", "stamp", "proc"};
 static const char *CCSTALE_whereName[CCSTALE_NW] =
   {"loop1-at-done", "loop2-same-call", "loop2-earlier-call"};
 static const char *CCSTALE_histName[CCSTALE_NH] =
-  {"<1us", "<10us", "<100us", "<1ms", "<10ms", ">=10ms"};
+  {"<250ns", "<500ns", "<1us", "<10us", "<100us", "<1ms", ">=1ms"};
 
 struct CCSTALE_counts {
   uint64_t calls;
@@ -975,7 +975,7 @@ void CCSTALE_beforeDone(GC_state s, HM_HierarchicalHeap hh, struct CCSTALE_old *
 /* Merger side. Loads only (relaxed = plain ldr), in this order: marker,
  * copies, live fields, then the mutator's own ccsExpect/ccsSeenToken. The
  * counting comes after all the loads. */
-static inline void CCSTALE_check(
+static inline __attribute__((always_inline)) void CCSTALE_check(
   GC_state s,
   HM_HierarchicalHeap h,
   int where,
@@ -1028,8 +1028,8 @@ static inline void CCSTALE_check(
     uint64_t f = CCSTALE_freq();
     uint64_t dt = now - cpy[7];
     uint64_t ns = (f == 0) ? 0 : (uint64_t)((double)dt * 1e9 / (double)f);
-    int h = ns < 1000 ? 0 : ns < 10000 ? 1 : ns < 100000 ? 2
-          : ns < 1000000 ? 3 : ns < 10000000 ? 4 : 5;
+    int h = ns < 250 ? 0 : ns < 500 ? 1 : ns < 1000 ? 2 : ns < 10000 ? 3
+          : ns < 100000 ? 4 : ns < 1000000 ? 5 : 6;
     if (now < cpy[7]) h = 0;
     CCSTALE_ADD(c->hist[where][h]);
   }
