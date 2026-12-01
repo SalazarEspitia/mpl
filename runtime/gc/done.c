@@ -198,8 +198,11 @@ static void displayHeapStatistics(FILE *out, GC_state s) {
   fprintf (out, "Heap::\n");
   fprintf (out, "heap in use at exit: %s bytes\n",
            uintmaxToCommaString (blockSize * queryBlocksInUse(s)));
-  /* the peak is counted in batches; see BLOCKS_IN_USE_BATCH */
-  fprintf (out, "heap in use, peak: %s bytes (within %s bytes)\n",
+  /* The peak is counted in batches: never above the true peak by more than
+   * numberOfProcs * (BLOCKS_IN_USE_BATCH - 1) blocks, but it can be below it
+   * by more (a megablock being taken or freed at the peak); see
+   * addBlocksInUse in block-allocator.c. */
+  fprintf (out, "heap in use, peak: %s bytes (over by at most %s bytes)\n",
            uintmaxToCommaString (blockSize * queryMaxBlocksInUse(s)),
            uintmaxToCommaString (blockSize * s->numberOfProcs * (BLOCKS_IN_USE_BATCH - 1)));
   fprintf (out, "heap mapped at exit: %s bytes\n",
