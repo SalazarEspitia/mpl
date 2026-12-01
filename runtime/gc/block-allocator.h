@@ -255,6 +255,9 @@ size_t queryBlocksMapped(GC_state s);
   * numberOfProcs * (BLOCKS_IN_USE_BATCH - 1) blocks. */
 size_t queryMaxBlocksInUse(GC_state s);
 
+/* PROBE ONLY (tests/fork-24-26-count) */
+void probeReport(FILE *out, GC_state s);
+
 Sampler newBlockUsageSampler(GC_state s);
 
 #endif

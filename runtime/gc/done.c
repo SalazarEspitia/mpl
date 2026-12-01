@@ -202,6 +202,7 @@ static void displayHeapStatistics(FILE *out, GC_state s) {
   fprintf (out, "heap in use, peak: %s bytes (within %s bytes)\n",
            uintmaxToCommaString (blockSize * queryMaxBlocksInUse(s)),
            uintmaxToCommaString (blockSize * s->numberOfProcs * (BLOCKS_IN_USE_BATCH - 1)));
+  probeReport(out, s);
   fprintf (out, "heap mapped at exit: %s bytes\n",
            uintmaxToCommaString (blockSize * queryBlocksMapped(s)));
 }

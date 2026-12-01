@@ -28,6 +28,40 @@ static inline size_t SUPERBLOCK_SIZE(GC_state s) {
   return (1 << s->controls->superblockThreshold);
 }
 
+/* PROBE ONLY (forced window; tests/fork-24-26-count): not for merging. */
+static atomic_size_t probeExactInUse = 0;
+static atomic_size_t probeExactMax = 0;
+static size_t probeReturnedCounted = 0;      /* under megaBlockLock */
+static size_t probeReturnedCountedMax = 0;   /* under megaBlockLock */
+static size_t probeTakesWhileReturnedCounted = 0; /* under megaBlockLock */
+static size_t probeTakes = 0;                /* under megaBlockLock */
+static void probeExact(long delta) {
+  size_t now =
+    atomic_fetch_add_explicit(&probeExactInUse, (size_t)delta, memory_order_relaxed)
+    + (size_t)delta;
+  if (delta <= 0) return;
+  size_t max = atomic_load_explicit(&probeExactMax, memory_order_relaxed);
+  while (now > max
+         && !atomic_compare_exchange_weak_explicit(&probeExactMax, &max, now,
+                                                   memory_order_relaxed,
+                                                   memory_order_relaxed))
+  {}
+}
+static int probeWindowUs(void) {
+  static int v = -1;
+  if (v < 0) { const char *e = getenv("PROBE_WINDOW_US"); v = (e != NULL) ? atoi(e) : 0; }
+  return v;
+}
+static void probeSleep(void) { int us = probeWindowUs(); if (us > 0) usleep((useconds_t)us); }
+void probeReport(FILE *out, GC_state s) {
+  fprintf(out, "PROBE blocks: exact-peak %zu batched-peak %zu bound %zu"
+               " takes %zu takes-while-returned-counted %zu max-returned-counted %zu window-us %d\n",
+          atomic_load(&probeExactMax),
+          atomic_load_explicit(&(s->blockAllocatorGlobal->maxBlocksInUse), memory_order_relaxed),
+          (size_t)s->numberOfProcs * (BLOCKS_IN_USE_BATCH - 1),
+          probeTakes, probeTakesWhileReturnedCounted, probeReturnedCountedMax, probeWindowUs());
+}
+
 /* Keeping a peak needs a count of blocks in use that all processors
  * update. To keep the shared atomic off the allocation path, each
  * processor's allocator counts its own changes and adds them to the
@@ -50,6 +84,7 @@ static void addBlocksInUse(GC_state s, long delta) {
 }
 
 static inline void noteBlocksInUse(GC_state s, BlockAllocator ball, long delta) {
+  probeExact(delta);
   ball->unpublishedBlocks += delta;
   if (ball->unpublishedBlocks >= BLOCKS_IN_USE_BATCH ||
       ball->unpublishedBlocks <= -BLOCKS_IN_USE_BATCH)
@@ -478,12 +513,14 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
   GlobalBlockAllocator global = s->blockAllocatorGlobal;
   size_t nb = mb->numBlocks;
   enum BlockPurpose purpose = mb->purpose;
+  int probeDec = 0, probeGauged = 0;
 
   LOG(LM_CHUNK_POOL, LL_INFO,
     "Freeing megablock of %zu blocks",
     nb);
 
   if (sizeClass >= s->controls->megablockThreshold) {
+    probeExact(-(long)nb);
     GC_release((pointer)mb, s->controls->blockSize * mb->numBlocks);
     LOG(LM_CHUNK_POOL, LL_INFO,
       "Released large allocation of %zu blocks (unmap threshold: %zu)",
@@ -493,6 +530,8 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
     atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_relaxed);
     atomic_fetch_add_explicit(&(global->numBlocksReleased), nb, memory_order_relaxed);
     addBlocksInUse(s, -(long)nb);
+  probeDec = 1;
+  if (probeGauged) { pthread_mutex_lock(&(global->megaBlockLock)); probeReturnedCounted -= nb; pthread_mutex_unlock(&(global->megaBlockLock)); }
     return;
   }
 
@@ -501,10 +540,16 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
   pthread_mutex_lock(&(global->megaBlockLock));
   mb->nextMegaBlock = global->megaBlockSizeClass[mbClass].firstMegaBlock;
   global->megaBlockSizeClass[mbClass].firstMegaBlock = mb;
+  probeExact(-(long)nb);
+  if (!probeDec) { probeReturnedCounted += nb; probeGauged = 1;
+    if (probeReturnedCounted > probeReturnedCountedMax) probeReturnedCountedMax = probeReturnedCounted; }
   pthread_mutex_unlock(&(global->megaBlockLock));
+  probeSleep();
 
   atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_relaxed);
   addBlocksInUse(s, -(long)nb);
+  probeDec = 1;
+  if (probeGauged) { pthread_mutex_lock(&(global->megaBlockLock)); probeReturnedCounted -= nb; pthread_mutex_unlock(&(global->megaBlockLock)); }
   return;
 }
 
@@ -540,6 +585,9 @@ static MegaBlock tryFindMegaBlock(
 
       if (mb->numBlocks >= numBlocksNeeded) {
         *mbp = mb->nextMegaBlock;
+        probeExact((long)mb->numBlocks);
+        probeTakes++;
+        if (probeReturnedCounted > 0) probeTakesWhileReturnedCounted++;
         mb->nextMegaBlock = NULL;
         pthread_mutex_unlock(&(global->megaBlockLock));
 
@@ -568,6 +616,7 @@ static MegaBlock mmapNewMegaBlock(GC_state s, size_t numBlocks, enum BlockPurpos
   if (MAP_FAILED == start) {
     return NULL;
   }
+  probeExact((long)numBlocks);
   if (!isAligned((size_t)start, s->controls->blockSize)) {
     DIE("whoops, mmap didn't align by the block-size.");
   }
