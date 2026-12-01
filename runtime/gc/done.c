@@ -198,7 +198,9 @@ static void displayHeapStatistics(FILE *out, GC_state s) {
   fprintf (out, "Heap::\n");
   fprintf (out, "heap in use at exit: %s bytes\n",
            uintmaxToCommaString (blockSize * queryBlocksInUse(s)));
-  /* the peak is counted in batches; see BLOCKS_IN_USE_BATCH */
+  /* The peak is counted in batches: within numberOfProcs *
+   * (BLOCKS_IN_USE_BATCH - 1) blocks, either way, of the peak of the blocks
+   * as the allocators record them; see numBlocksInUse in block-allocator.h. */
   fprintf (out, "heap in use, peak: %s bytes (within %s bytes)\n",
            uintmaxToCommaString (blockSize * queryMaxBlocksInUse(s)),
            uintmaxToCommaString (blockSize * s->numberOfProcs * (BLOCKS_IN_USE_BATCH - 1)));
