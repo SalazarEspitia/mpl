@@ -45,5 +45,9 @@ void Proc_signalInitialization (GC_state s) {
 }
 
 bool Proc_isInitialized (GC_state s) {
-  return Proc_initializedCount == s->numberOfProcs;
+  /* Acquire: pairs with the increments (__sync_add_and_fetch, a full
+   * barrier), so a processor that sees the full count also sees what each
+   * waiting processor wrote before its increment. */
+  return __atomic_load_n (&Proc_initializedCount, __ATOMIC_ACQUIRE)
+         == s->numberOfProcs;
 }
