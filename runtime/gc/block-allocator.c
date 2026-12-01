@@ -480,12 +480,16 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
 
   size_t mbClass = sizeClass - s->controls->superblockThreshold;
 
+  /* Count the free before the megablock goes back on its list: once it is
+   * there, another processor can take it and count it as allocated, and
+   * queryBlocksInUse would then count it twice. */
+  atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_release);
+
   pthread_mutex_lock(&(global->megaBlockLock));
   mb->nextMegaBlock = global->megaBlockSizeClass[mbClass].firstMegaBlock;
   global->megaBlockSizeClass[mbClass].firstMegaBlock = mb;
   pthread_mutex_unlock(&(global->megaBlockLock));
 
-  atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_release);
   return;
 }
 
