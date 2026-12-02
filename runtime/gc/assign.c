@@ -52,8 +52,10 @@ void Assignable_initEntangledReads(GC_state s) {
 }
 
 void Assignable_waitForEntangledReads(GC_state s) {
-  /* Pairs with the fence in enterEntangledRead: the stores this processor
-   * made before the collection are ordered before the loads below. */
+  /* Pairs with the fence in enterEntangledRead: the stores that happen
+   * before the collection (this processor's own; for a concurrent
+   * collection, the owner's before the registration) are ordered before the
+   * loads below. */
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
   for (uint32_t p = 0; p < s->numberOfProcs; p++) {
     if (p == (uint32_t)s->procNumber)
@@ -63,7 +65,11 @@ void Assignable_waitForEntangledReads(GC_state s) {
     if (0 == seen % 2)
       continue;
     /* Processor p is inside an entangled read: wait until it leaves that
-     * read (the counter moves on; the read never waits for anything). */
+     * read (the counter moves on). A read never waits for a collection: in
+     * its window it takes only short internal locks (a remembered set's
+     * list, the block allocator's, a concurrent collection's stack) and
+     * retries the pin's compare-and-swap, and no collection holds a lock
+     * while it waits here. So the wait can't form a cycle. */
     size_t terminateCheckCounter = 0;
     while (__atomic_load_n(counter, __ATOMIC_ACQUIRE) == seen) {
       GC_MayTerminateThreadRarely(s, &terminateCheckCounter);
