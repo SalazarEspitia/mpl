@@ -70,8 +70,13 @@ static inline void enterEntangledRead(GC_state s) {
   size_t *counter = entangledReadsCounter(s, s->procNumber);
   size_t c = __atomic_load_n(counter, __ATOMIC_RELAXED);
   assert(0 == c % 2);
-  __atomic_store_n(counter, c + 1, __ATOMIC_RELAXED);
-  /* The odd counter is visible before the field is loaded. */
+  /* A release store: a collector that stops waiting on reading this odd
+   * value (Assignable_waitForEntangledReads stops on any change) must also
+   * see the pin and the entry of this processor's previous read, which the
+   * previous leave published. Under C11, a plain store would not carry the
+   * previous leave's release. */
+  __atomic_store_n(counter, c + 1, __ATOMIC_RELEASE);
+  /* The fence: the odd counter is visible before the field is loaded. */
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
 
