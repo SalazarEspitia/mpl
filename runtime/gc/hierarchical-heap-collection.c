@@ -360,6 +360,19 @@ static void probeR0SuspectChunks(GC_state s, HM_HierarchicalHeap hh, uint32_t mi
               q, sq - 1, probeR0RingNext[q], r->obj, r->ptBefore, r->udBefore, r->unpinDepth,
               r->levelDepth, r->manage, r->firstCall, r->remDepth ? "ADDED" : "none",
               (int)r->remDepth - 1, (uint64_t)h2);
+            if (NULL != r->slot) {
+              HM_chunk sc = (HM_chunk)blockOf(r->slot);
+              const char *rel = "another heap";
+              for (HM_HierarchicalHeap a = hh; NULL != a; a = a->nextAncestor)
+                if ((void *)a == r->hh) { rel = (a == cursor) ? "this LGC's from-space level" : "a from-space path level"; break; }
+              for (uint32_t d = 0; d <= maxDepth; d++)
+                if (NULL != toSpace[d] && (void *)toSpace[d] == r->hh) rel = "a to-space level";
+              fprintf(stderr,
+                "r0probe:     entry went to heap %p (%s; depth %"PRIu32"), slot %p in remembered-set chunk %p"
+                " (magic now 0x%"PRIx32", frontier now %p, limit %p); slot now {from "FMTOBJPTR", object "FMTOBJPTR"}\n",
+                r->hh, rel, HM_HH_getDepth((HM_HierarchicalHeap)r->hh), (void *)r->slot, (void *)sc, sc->magic,
+                (void *)sc->frontier, (void *)sc->limit, ((HM_remembered)r->slot)->from, ((HM_remembered)r->slot)->object);
+            }
           }
         }
       }

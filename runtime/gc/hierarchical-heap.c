@@ -1418,6 +1418,7 @@ void HM_HH_rememberAtLevel(GC_state s, HM_HierarchicalHeap hh, HM_remembered rem
         continue;
       }
       HM_remember(s, HM_HH_getRemSet(hh), remElem, conc);
+      if (s->procNumber < PROBE_R0_PROCS) probeR0LastHH[s->procNumber] = hh; /* PROBE (test only) */
       if (NULL == cursor->representative) {
         return;
       }

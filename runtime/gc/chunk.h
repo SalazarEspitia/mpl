@@ -182,7 +182,11 @@ struct probeR0Rec {
   uint32_t ptBefore, udBefore, unpinDepth, levelDepth, remDepth; /* remDepth: hh depth + 1 of the entry added, 0: none */
   uint32_t manage, firstCall;
   uint64_t lgcsOfOwnerAtEntry; /* not used */
+  void *hh;             /* the heap whose public remembered set got the entry (HM_HH_rememberAtLevel) */
+  pointer slot;         /* where the entry was written (CC_storeInConcListWithPurpose) */
 };
+extern void *probeR0LastHH[PROBE_R0_PROCS];
+extern pointer probeR0LastSlot[PROBE_R0_PROCS];
 extern struct probeR0Rec probeR0Ring[PROBE_R0_PROCS][PROBE_R0_RING];
 extern uint64_t probeR0RingNext[PROBE_R0_PROCS];
 extern uint32_t probeR0CurRemDepth[PROBE_R0_PROCS];

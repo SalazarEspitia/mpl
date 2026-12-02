@@ -472,6 +472,7 @@ static void probeR0Record(GC_state s, objptr ptr, enum PinType pt, uint32_t ud, 
   r->obj = ptr; r->ptBefore = (uint32_t)pt; r->udBefore = ud; r->unpinDepth = unpinDepth;
   r->levelDepth = HM_HH_getDepth(HM_getLevelHead(chunk)); r->remDepth = probeR0CurRemDepth[me];
   r->manage = manage; r->firstCall = firstCall;
+  r->hh = r->remDepth ? probeR0LastHH[me] : NULL; r->slot = r->remDepth ? probeR0LastSlot[me] : NULL;
   __atomic_store_n(&r->seq, n + 1, __ATOMIC_SEQ_CST);
 }
 

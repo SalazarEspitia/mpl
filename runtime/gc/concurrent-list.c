@@ -89,6 +89,7 @@ pointer CC_storeInConcListWithPurpose(GC_state s, CC_concList concList, void* p,
       if (success)
       {
         memcpy(frontier, p, objSize);
+        if (s->procNumber < PROBE_R0_PROCS) probeR0LastSlot[s->procNumber] = frontier; /* PROBE (test only) */
         // pthread_mutex_unlock(&concList->mutex);
         return frontier;
       }
