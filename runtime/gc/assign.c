@@ -44,6 +44,15 @@ static inline size_t *entangledReadsCounter(GC_state s, uint32_t p) {
   return &(s->entangledReads[ENTANGLED_READS_PADDING * p]);
 }
 
+/* A hint to the processor that this is a spin-wait loop. */
+static inline void entangledReadsSpinPause(void) {
+#if defined(__x86_64__) || defined(__i386__)
+  __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+  __asm__ __volatile__("yield");
+#endif
+}
+
 void Assignable_initEntangledReads(GC_state s) {
   s->entangledReads =
     calloc(s->numberOfProcs * ENTANGLED_READS_PADDING, sizeof(size_t));
@@ -72,7 +81,11 @@ void Assignable_waitForEntangledReads(GC_state s) {
      * while it waits here. So the wait can't form a cycle. */
     size_t terminateCheckCounter = 0;
     while (__atomic_load_n(counter, __ATOMIC_ACQUIRE) == seen) {
+      entangledReadsSpinPause();
+      /* The reader may be descheduled (more threads than cores): yield now
+       * and then, when the termination check runs. */
       GC_MayTerminateThreadRarely(s, &terminateCheckCounter);
+      if (terminateCheckCounter == 0) sched_yield();
     }
   }
 }
