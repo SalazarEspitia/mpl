@@ -27,6 +27,13 @@
  * as the collection runs on the owner's processor, the owner's stores are
  * done and the field holds what the collection traces.
  *
+ * A concurrent collection waits the same way before it takes its heap's
+ * remembered set (CC_collectWithRoots). It runs alongside the owner, but the
+ * owner's stores made before the collection was registered happen before
+ * its fence, and C11's rules for seq_cst fences hold with happens-before;
+ * what the owner overwrites after the registration, the write barrier
+ * records for the collection (its snapshot step).
+ *
  * The counters live in one array shared by all processors, one cache line
  * apart (like the announcements in ebr.c). Only processor p writes counter p.
  */
