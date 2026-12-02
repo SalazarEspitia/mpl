@@ -54,10 +54,17 @@ static inline void entangledReadsSpinPause(void) {
 }
 
 void Assignable_initEntangledReads(GC_state s) {
-  s->entangledReads =
-    calloc(s->numberOfProcs * ENTANGLED_READS_PADDING, sizeof(size_t));
-  if (NULL == s->entangledReads)
+  /* Aligned to the padding, so that no counter shares a cache line with
+   * other data (128 bytes: Apple's line, two of x86-64's). */
+  size_t bytes =
+    s->numberOfProcs * ENTANGLED_READS_PADDING * sizeof(size_t);
+  void *counters = NULL;
+  if (0 != posix_memalign(&counters,
+                          ENTANGLED_READS_PADDING * sizeof(size_t),
+                          bytes))
     DIE("could not allocate the entangled-read counters");
+  memset(counters, 0, bytes);
+  s->entangledReads = (size_t *)counters;
 }
 
 void Assignable_waitForEntangledReads(GC_state s) {
