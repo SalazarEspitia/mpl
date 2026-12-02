@@ -28,6 +28,9 @@
 
 size_t HM_BLOCK_SIZE;
 size_t HM_ALLOC_SIZE;
+struct probeR0Rec probeR0Ring[PROBE_R0_PROCS][PROBE_R0_RING]; /* PROBE, test only */
+uint64_t probeR0RingNext[PROBE_R0_PROCS];
+uint32_t probeR0CurRemDepth[PROBE_R0_PROCS];
 
 /*
 HM_chunk mmapNewChunk(size_t chunkWidth);

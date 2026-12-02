@@ -344,6 +344,24 @@ static void probeR0SuspectChunks(GC_state s, HM_HierarchicalHeap hh, uint32_t mi
                   found, (uint64_t)h, isFwdHeader(h) ? -1 : (int)pinType(h),
                   isFwdHeader(h) ? 0 : unpinDepthOfH(h));
         fprintf(stderr, "\n");
+        /* the readers' recent acquisitions of objects in this chunk */
+        for (uint32_t q = 0; q < s->numberOfProcs && q < PROBE_R0_PROCS; q++) {
+          for (int k = 0; k < PROBE_R0_RING; k++) {
+            struct probeR0Rec *r = &probeR0Ring[q][k];
+            uint64_t sq = __atomic_load_n(&r->seq, __ATOMIC_SEQ_CST);
+            if (0 == sq) continue;
+            pointer op = objptrToPointer(r->obj, NULL);
+            if (op < (pointer)c || op >= c->limit) continue;
+            GC_header h2 = getHeader(op);
+            fprintf(stderr,
+              "r0probe:   proc %"PRIu32" acquisition #%"PRIu64" (of %"PRIu64") object "FMTOBJPTR
+              " pin before %"PRIu32" ud before %"PRIu32" unpinDepth %"PRIu32" level depth %"PRIu32
+              " manage %"PRIu32" firstCall %"PRIu32" entry %s (depth %d); header now 0x%"PRIx64"\n",
+              q, sq - 1, probeR0RingNext[q], r->obj, r->ptBefore, r->udBefore, r->unpinDepth,
+              r->levelDepth, r->manage, r->firstCall, r->remDepth ? "ADDED" : "none",
+              (int)r->remDepth - 1, (uint64_t)h2);
+          }
+        }
       }
     }
   }

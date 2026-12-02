@@ -171,6 +171,22 @@ void HM_freeChunksInList(GC_state s, HM_chunkList list);
 void HM_freeChunkWithInfo(GC_state s, HM_chunk chunk, writeFreedBlockInfoFnClosure f, enum BlockPurpose purpose);
 void HM_freeChunksInListWithInfo(GC_state s, HM_chunkList list, writeFreedBlockInfoFnClosure f, enum BlockPurpose purpose);
 
+/* PROBE (test only, not for upstream; tests/rb-repro NOTE.md "round 0 on the new head"): the last entangled
+ * acquisitions of each processor (manage_entangled), for the LGC probe to look up when it frees a chunk that a
+ * suspect entry counts on. */
+#define PROBE_R0_RING 128
+#define PROBE_R0_PROCS 64
+struct probeR0Rec {
+  uint64_t seq;         /* nonzero once written */
+  objptr obj;           /* the object returned (after forwarding) */
+  uint32_t ptBefore, udBefore, unpinDepth, levelDepth, remDepth; /* remDepth: hh depth + 1 of the entry added, 0: none */
+  uint32_t manage, firstCall;
+  uint64_t lgcsOfOwnerAtEntry; /* not used */
+};
+extern struct probeR0Rec probeR0Ring[PROBE_R0_PROCS][PROBE_R0_RING];
+extern uint64_t probeR0RingNext[PROBE_R0_PROCS];
+extern uint32_t probeR0CurRemDepth[PROBE_R0_PROCS];
+
 // void HM_deleteChunks(GC_state s, HM_chunkList deleteList);
 void HM_appendChunkList(HM_chunkList destinationChunkList, HM_chunkList chunkList);
 

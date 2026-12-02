@@ -426,6 +426,8 @@ void make_entangled(
     {
       struct HM_remembered remElem_ = {.object = new_ptr, .from = BOGUS_OBJPTR};
       HM_HH_rememberAtLevel(s, HM_getLevelHead(chunk), &(remElem_), true);
+      if (s->procNumber < PROBE_R0_PROCS) /* PROBE (test only) */
+        probeR0CurRemDepth[s->procNumber] = HM_HH_getDepth(HM_getLevelHead(chunk)) + 1;
       assert (HM_HH_getDepth(HM_getLevelHead(chunk)) != 1);
     }
   }
@@ -458,6 +460,21 @@ void make_entangled(
 }
 
 
+/* PROBE (test only, not for upstream): record an entangled acquisition (see chunk.h) */
+static void probeR0Record(GC_state s, objptr ptr, enum PinType pt, uint32_t ud, uint32_t unpinDepth,
+                          HM_chunk chunk, uint32_t manage, uint32_t firstCall) {
+  if (s->procNumber >= PROBE_R0_PROCS) return;
+  uint32_t me = s->procNumber;
+  uint64_t n = probeR0RingNext[me]++;
+  struct probeR0Rec *r = &probeR0Ring[me][n % PROBE_R0_RING];
+  r->seq = 0;
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  r->obj = ptr; r->ptBefore = (uint32_t)pt; r->udBefore = ud; r->unpinDepth = unpinDepth;
+  r->levelDepth = HM_HH_getDepth(HM_getLevelHead(chunk)); r->remDepth = probeR0CurRemDepth[me];
+  r->manage = manage; r->firstCall = firstCall;
+  __atomic_store_n(&r->seq, n + 1, __ATOMIC_SEQ_CST);
+}
+
 objptr manage_entangled(
   GC_state s,
   objptr ptr,
@@ -487,12 +504,14 @@ objptr manage_entangled(
 
   uint32_t current_ud = unpinDepthOfH(header);
   enum PinType current_pt = pinType(header);
+  if (s->procNumber < PROBE_R0_PROCS) probeR0CurRemDepth[s->procNumber] = 0; /* PROBE */
   bool manage = isFwdHeader(header) ||
     current_pt != PIN_ANY ||
     current_ud > unpinDepth;
 
   if (current_pt != PIN_NONE && current_ud == 0)
   {
+    probeR0Record(s, ptr, current_pt, current_ud, unpinDepth, chunk, 2, 0); /* PROBE */
     return ptr;
   }
 
@@ -523,6 +542,7 @@ objptr manage_entangled(
   }
 
 
+  probeR0Record(s, ptr, current_pt, current_ud, unpinDepth, chunk, manage, manage ? !(current_pt == PIN_DOWN && current_ud == 1) : 0); /* PROBE */
   return ptr;
   // GC_header header = getRacyHeader(objptrToPointer(ptr, NULL));
   // bool mutable = isMutableH(s, header);
