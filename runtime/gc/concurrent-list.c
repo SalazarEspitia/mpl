@@ -12,6 +12,8 @@ void allocateChunkInConcList(
   HM_chunk lastChunk,
   enum BlockPurpose purpose)
 {
+  /* PROBE (probe-src52-conclock, test only): called with concList->mutex
+   * held (CC_storeInConcListWithPurpose holds it for the whole append). */
   // pthread_mutex_lock(&concList->mutex);
   if(concList->lastChunk != lastChunk) {
     // pthread_mutex_unlock(&concList->mutex);
@@ -42,7 +44,7 @@ void allocateChunkInConcList(
 
   bool success = false;
   if(concList->lastChunk == lastChunk) {
-    pthread_mutex_lock(&concList->mutex);
+    /* PROBE: the caller holds the mutex */
     if (concList->lastChunk == lastChunk) {
       if (concList->firstChunk == NULL) {
         concList->firstChunk = chunk;
@@ -53,7 +55,6 @@ void allocateChunkInConcList(
       concList->lastChunk = chunk;
       success = true;
     }
-    pthread_mutex_unlock(&concList->mutex);
   }
   if (!success) {
     HM_freeChunkWithInfo(s, chunk, NULL, purpose);
@@ -69,7 +70,12 @@ void allocateChunkInConcList(
 
 pointer CC_storeInConcListWithPurpose(GC_state s, CC_concList concList, void* p, size_t objSize, enum BlockPurpose purpose){
   assert(concList != NULL);
-  // pthread_mutex_lock(&concList->mutex);
+  /* PROBE (probe-src52-conclock, test only, not for upstream): the whole
+   * append holds the list's mutex, which every pop (CC_popAsChunkList, and so
+   * the frees of public remembered-set chunks) and CC_appendConcList take. So
+   * an entry can't be written through a stale lastChunk into a chunk that a
+   * collection has popped and freed (upstream issue 274). */
+  pthread_mutex_lock(&concList->mutex);
   while(TRUE) {
     HM_chunk chunk = concList->lastChunk;
     if (NULL == chunk) {
@@ -89,7 +95,7 @@ pointer CC_storeInConcListWithPurpose(GC_state s, CC_concList concList, void* p,
       if (success)
       {
         memcpy(frontier, p, objSize);
-        // pthread_mutex_unlock(&concList->mutex);
+        pthread_mutex_unlock(&concList->mutex);
         return frontier;
       }
     }
