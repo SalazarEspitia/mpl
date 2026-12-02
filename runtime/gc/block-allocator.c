@@ -467,14 +467,17 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
     nb);
 
   if (sizeClass >= s->controls->megablockThreshold) {
+    /* Count the free and the release before the memory goes back to the OS:
+     * once it is unmapped, another processor can map it again and count it,
+     * and the heap's size would then count it twice. */
+    atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_release);
+    atomic_fetch_add_explicit(&(global->numBlocksReleased), nb, memory_order_release);
+
     GC_release((pointer)mb, s->controls->blockSize * mb->numBlocks);
     LOG(LM_CHUNK_POOL, LL_INFO,
       "Released large allocation of %zu blocks (unmap threshold: %zu)",
       nb,
       (size_t)1 << (s->controls->megablockThreshold - 1));
-      
-    atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_release);
-    atomic_fetch_add_explicit(&(global->numBlocksReleased), nb, memory_order_release);
     return;
   }
 
