@@ -24,6 +24,10 @@ PRIVATE objptr Assignable_readBarrier(
 
 PRIVATE objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src);
 
+PRIVATE objptr Assignable_casObjptr(
+  GC_state s, objptr dst, objptr* field, objptr x, objptr y
+  );
+
 #endif  /* MLTON_GC_INTERNAL_BASIS */
 
 #if (defined (MLTON_GC_INTERNAL_FUNCS))

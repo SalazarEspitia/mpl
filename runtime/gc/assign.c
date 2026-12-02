@@ -95,8 +95,10 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
     return src;
   }
 
-  /* The window opens late here: src was taken from the field by the
-   * compare-and-swap made before this call. */
+  /* The window opens late here: src was taken from the field by a
+   * compare-and-swap made before this call (the vibe codegens make it
+   * themselves; the C codegen goes through Assignable_casObjptr, which opens
+   * the window first). */
   enterEntangledRead(s);
   // HM_EBR_leaveQuiescentState(s);
   if (!decheck(s, src))
@@ -110,6 +112,61 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
   leaveEntangledRead(s);
   assert (!hasFwdPtr(objptrToPointer(new_src, NULL)));
   return new_src;
+}
+
+/* A compare-and-swap of an objptr field (RefP_cas and ArrayP_cas in
+ * c-chunk.h). A failed one takes the field's value just as a read does, so
+ * it needs the window too, opened before the value is taken. The suspect bit
+ * is still read after the compare-and-swap, as in Assignable_decheckObjptr.
+ * So a failed compare-and-swap on a suspect's field opens the window, then
+ * checks that the field still holds the value it returned, and tries again
+ * if not. A failure checked this way is the same as one made at the check,
+ * and the value it returns was in the field inside the window. (A retry that
+ * succeeds returns x, which the caller already held.) */
+objptr Assignable_casObjptr(
+  GC_state s,
+  objptr dst,
+  objptr *field,
+  objptr x,
+  objptr y)
+{
+  objptr res = __sync_val_compare_and_swap(field, x, y);
+  if (res == x)
+  {
+    /* It succeeded: the caller already held x. */
+    return Assignable_decheckObjptr(s, dst, res);
+  }
+
+  s->cumulativeStatistics->numDisentanglementChecks++;
+  pointer dstp = objptrToPointer(dst, NULL);
+  HM_HierarchicalHeap dstHH = HM_getLevelHead(HM_getChunkOf(dstp));
+  if (!isObjptr(res) || HM_HH_getDepth(dstHH) == 0 || !ES_contains(NULL, dst))
+  {
+    return res;
+  }
+
+  enterEntangledRead(s);
+  while (__atomic_load_n(field, __ATOMIC_ACQUIRE) != res)
+  {
+    res = __sync_val_compare_and_swap(field, x, y);
+    if (res == x)
+    {
+      /* It succeeded this time; checked below as above. */
+      break;
+    }
+  }
+
+  objptr new_res = res;
+  if (isObjptr(res) && !decheck(s, res))
+  {
+    assert (isMutable(s, dstp));
+    s->cumulativeStatistics->numEntanglements++;
+    new_res = manage_entangled(s, res, getThreadCurrent(s)->decheckState);
+    assert (isPinned(new_res));
+  }
+  leaveEntangledRead(s);
+  assert (!isObjptr(new_res) || !hasFwdPtr(objptrToPointer(new_res, NULL)));
+  return new_res;
 }
 
 objptr Assignable_readBarrier(
@@ -165,6 +222,17 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src) {
   (void) s;
   (void) dst;
   return src;
+}
+
+objptr Assignable_casObjptr(
+  GC_state s,
+  objptr dst,
+  objptr *field,
+  objptr x,
+  objptr y) {
+  (void)s;
+  (void)dst;
+  return __sync_val_compare_and_swap(field, x, y);
 }
 
 objptr Assignable_readBarrier(
