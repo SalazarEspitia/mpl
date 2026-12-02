@@ -172,6 +172,91 @@ void LGC_writeFreeChunkInfo(
            info->collectionNumber);
 }
 
+/* ===================================================================== */
+/* PROBE (test only, not for upstream): late public remembered-set entries */
+/* ===================================================================== */
+
+static uint64_t probeR0Collections = 0;   /* LGCs that found late entries */
+static uint64_t probeR0Entries = 0;       /* late entries */
+static uint64_t probeR0Fwd = 0;           /* of which: object already copied (forwarded) */
+static uint64_t probeR0InFreed = 0;       /* of which: object not copied, in a chunk about to be freed */
+static uint64_t probeR0InFreedPinAny = 0; /* of those: object pinned PIN_ANY */
+static uint64_t probeR0EmptyWalks = 0;    /* (not used) */
+static uint64_t probeR0Printed = 0;
+static long probeR0PrintMax = -1;
+static int probeR0Inited = 0;
+
+static void probeR0Report(void) {
+  fprintf(stderr,
+    "r0probe: LGCs with late public entries %"PRIu64" | late entries %"PRIu64
+    " forwarded %"PRIu64" in-chunk-to-be-freed %"PRIu64" (PIN_ANY %"PRIu64")\n",
+    __atomic_load_n(&probeR0Collections, __ATOMIC_SEQ_CST),
+    __atomic_load_n(&probeR0Entries, __ATOMIC_SEQ_CST),
+    __atomic_load_n(&probeR0Fwd, __ATOMIC_SEQ_CST),
+    __atomic_load_n(&probeR0InFreed, __ATOMIC_SEQ_CST),
+    __atomic_load_n(&probeR0InFreedPinAny, __ATOMIC_SEQ_CST));
+  (void)probeR0EmptyWalks;
+}
+
+static void probeR0LateEntries(GC_state s, HM_HierarchicalHeap hh, uint32_t minDepth) {
+  if (!__atomic_load_n(&probeR0Inited, __ATOMIC_ACQUIRE)) {
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&probeR0Inited, &expected, 1, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+      const char *v = getenv("MPL_R0PROBE_PRINT");
+      probeR0PrintMax = (v != NULL) ? atol(v) : 20;
+      atexit(probeR0Report);
+      fprintf(stderr, "r0probe: active\n");
+    }
+  }
+  bool any = false;
+  for (HM_HierarchicalHeap cursor = hh;
+       NULL != cursor && HM_HH_getDepth(cursor) >= minDepth;
+       cursor = cursor->nextAncestor)
+  {
+    HM_remSet rs = HM_HH_getRemSet(cursor);
+    if (NULL == rs) continue;
+    HM_chunk c = __atomic_load_n(&(rs->public.firstChunk), __ATOMIC_SEQ_CST);
+    for (; NULL != c; c = __atomic_load_n(&(c->nextChunk), __ATOMIC_SEQ_CST)) {
+      pointer p = HM_getChunkStart(c);
+      pointer f = __atomic_load_n(&(c->frontier), __ATOMIC_SEQ_CST);
+      for (; p + sizeof(struct HM_remembered) <= f; p += sizeof(struct HM_remembered)) {
+        HM_remembered r = (HM_remembered)p;
+        objptr o = __atomic_load_n(&(r->object), __ATOMIC_SEQ_CST);
+        if (0 == o) break;
+        any = true;
+        __atomic_fetch_add(&probeR0Entries, 1, __ATOMIC_SEQ_CST);
+        pointer op = objptrToPointer(o, NULL);
+        HM_chunk oc = HM_getChunkOf(op);
+        GC_header h = getHeader(op);
+        const char *what;
+        if (isFwdHeader(h)) {
+          __atomic_fetch_add(&probeR0Fwd, 1, __ATOMIC_SEQ_CST);
+          what = "forwarded (copied)";
+        } else if (oc->magic == CHUNK_MAGIC && !oc->pinnedDuringCollection
+                   && oc->levelHead == HM_HH_getUFNode(cursor)) {
+          __atomic_fetch_add(&probeR0InFreed, 1, __ATOMIC_SEQ_CST);
+          if (pinType(h) == PIN_ANY)
+            __atomic_fetch_add(&probeR0InFreedPinAny, 1, __ATOMIC_SEQ_CST);
+          what = "IN A CHUNK THIS LGC FREES";
+        } else {
+          what = "kept (pinned chunk or not in this from-space)";
+        }
+        if (__atomic_fetch_add(&probeR0Printed, 1, __ATOMIC_SEQ_CST) < (uint64_t)probeR0PrintMax) {
+          fprintf(stderr,
+            "r0probe: proc %"PRIu32" LGC #%"PRIu64" depth %"PRIu32": late public entry {from "FMTOBJPTR
+            ", object "FMTOBJPTR"}: %s; header 0x%"PRIx64" pin %d unpin-depth %"PRIu32
+            " word[-2] %"PRIu64"\n",
+            s->procNumber, s->cumulativeStatistics->numHHLocalGCs, HM_HH_getDepth(cursor),
+            r->from, o, what, (uint64_t)h, isFwdHeader(h) ? -1 : (int)pinType(h),
+            isFwdHeader(h) ? 0 : unpinDepthOfH(h), *(uint64_t *)(op - 2 * sizeof(uint64_t)));
+        }
+      }
+    }
+  }
+  if (any) __atomic_fetch_add(&probeR0Collections, 1, __ATOMIC_SEQ_CST);
+}
+
 uint32_t minDepthWithoutCC(GC_thread thread)
 {
   assert(thread != NULL);
@@ -700,6 +785,15 @@ void HM_HHC_collectLocal(GC_state s, uint32_t desiredScope)
       HM_freeChunksInListWithInfo(s, suspects, &infoc, BLOCK_FOR_SUSPECTS);
     }
   }
+
+  /* PROBE (test only, not for upstream; tests/rb-repro NOTE.md, "round 0 on
+   * the new head"): entries that entangled readers appended to a from-space
+   * level's public remembered set after the walk above (which popped it, or
+   * found it empty), and whether the entry's object sits in a chunk this
+   * collection is about to free (not pinned during the collection, still in
+   * the from-space level). Counts at exit; the first MPL_R0PROBE_PRINT
+   * (default 20) printed to stderr. */
+  probeR0LateEntries(s, hh, minDepth);
 
   /* Free old chunks and find the tail (upper segment) of the original hh
    * that will be merged with the toSpace */
