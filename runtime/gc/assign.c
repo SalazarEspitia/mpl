@@ -66,6 +66,23 @@ void Assignable_waitForEntangledReads(GC_state s) {
 
 #ifdef DETECT_ENTANGLEMENT
 
+static inline void enterEntangledRead(GC_state s) {
+  size_t *counter = entangledReadsCounter(s, s->procNumber);
+  size_t c = __atomic_load_n(counter, __ATOMIC_RELAXED);
+  assert(0 == c % 2);
+  __atomic_store_n(counter, c + 1, __ATOMIC_RELAXED);
+  /* The odd counter is visible before the field is loaded. */
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
+static inline void leaveEntangledRead(GC_state s) {
+  size_t *counter = entangledReadsCounter(s, s->procNumber);
+  size_t c = __atomic_load_n(counter, __ATOMIC_RELAXED);
+  assert(1 == c % 2);
+  /* The pin and the remembered entry are visible before the even counter. */
+  __atomic_store_n(counter, c + 1, __ATOMIC_RELEASE);
+}
+
 objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
 {
   s->cumulativeStatistics->numDisentanglementChecks++;
@@ -78,6 +95,9 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
     return src;
   }
 
+  /* The window opens late here: src was taken from the field by the
+   * compare-and-swap made before this call. */
+  enterEntangledRead(s);
   // HM_EBR_leaveQuiescentState(s);
   if (!decheck(s, src))
   {
@@ -87,6 +107,7 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
     assert (isPinned(new_src));
   }
   // HM_EBR_enterQuiescentState(s);
+  leaveEntangledRead(s);
   assert (!hasFwdPtr(objptrToPointer(new_src, NULL)));
   return new_src;
 }
@@ -99,11 +120,19 @@ objptr Assignable_readBarrier(
 // can't rely on obj header becaues it may be forwarded.
 
   s->cumulativeStatistics->numDisentanglementChecks++;
-  objptr ptr = __atomic_load_n(field, __ATOMIC_ACQUIRE);
   pointer objp = objptrToPointer(obj, NULL);
   HM_HierarchicalHeap objHH = HM_getLevelHead(HM_getChunkOf(objp));
-  if (!isObjptr(ptr) || HM_HH_getDepth(objHH) == 0 || !ES_contains(NULL, obj))
+  if (HM_HH_getDepth(objHH) == 0 || !ES_contains(NULL, obj))
   {
+    return __atomic_load_n(field, __ATOMIC_ACQUIRE);
+  }
+  /* From the load until ptr is pinned and remembered, nothing else keeps it
+   * alive: see "The entangled-read window" above. */
+  enterEntangledRead(s);
+  objptr ptr = __atomic_load_n(field, __ATOMIC_ACQUIRE);
+  if (!isObjptr(ptr))
+  {
+    leaveEntangledRead(s);
     return ptr;
   }
   // HM_EBR_leaveQuiescentState(s);
@@ -124,6 +153,7 @@ objptr Assignable_readBarrier(
     ptr = manage_entangled(s, ptr, getThreadCurrent(s)->decheckState);
   }
   // HM_EBR_enterQuiescentState(s);
+  leaveEntangledRead(s);
   assert (!hasFwdPtr(objptrToPointer(ptr, NULL)));
 
   return ptr;
