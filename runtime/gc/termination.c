@@ -109,7 +109,9 @@ bool GC_TryToTerminate(GC_state s) {
 PRIVATE void GC_PthreadAtExit(GC_state s) {
   getStackCurrent(s)->used = sizeofGCStateCurrentStackUsed (s);
   getThreadCurrent(s)->exnStack = s->exnStack;
-  /* for gc-summary's per-processor total time */
+  /* for gc-summary's per-processor total time. Release: pairs with the
+   * acquire load in displayCumulativeStatistics (done.c). */
   if (0 == getrusage_thread (&(s->cumulativeStatistics->ru_thread)))
-    s->cumulativeStatistics->ruThreadRecorded = TRUE;
+    __atomic_store_n (&(s->cumulativeStatistics->ruThreadRecorded), TRUE,
+                      __ATOMIC_RELEASE);
 }

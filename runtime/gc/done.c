@@ -78,8 +78,13 @@ static void displayCumulativeStatistics (FILE *out, struct GC_cumulativeStatisti
 
   /* The processor's own thread's CPU time, recorded when it stopped. A
    * processor still in a concurrent collection when the program ended
-   * isn't waited for, and has none. */
-  bool haveTotal = cumulativeStatistics->ruThreadRecorded;
+   * isn't waited for, and may have none yet. Acquire: pairs with the
+   * release in GC_PthreadAtExit. If the flag isn't set yet, that
+   * processor's other figures below are read while it may still write
+   * them. */
+  bool haveTotal =
+    __atomic_load_n (&(cumulativeStatistics->ruThreadRecorded),
+                     __ATOMIC_ACQUIRE);
   totalTime = haveTotal ? rusageTime (&cumulativeStatistics->ru_thread) : 0;
   gcTime = rusageTime (&cumulativeStatistics->ru_gc);
   fprintf (out, "GC type\t\ttime ms\t number\t\t  bytes\t      bytes/sec\n");
