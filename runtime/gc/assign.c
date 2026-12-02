@@ -309,6 +309,24 @@ void Assignable_writeBarrier(
 
   HM_HierarchicalHeap dstHH = HM_getLevelHead(HM_getChunkOf(dstp));
 
+#ifdef DETECT_ENTANGLEMENT
+  /* The snapshot step below dereferences the value being overwritten (its
+   * chunk, its heap, its header). If dst is an entanglement suspect, that
+   * value can be an object of another task's heap that nothing else keeps
+   * alive (the issue of the entangled-read window: the owner overwrites the
+   * field and collects), so the load and the dereference run inside the
+   * window, as a read barrier's would. Nothing in the window waits for a
+   * collection: HM_HH_addRootForCollector takes only short locks (its
+   * collection's stack, the block allocator's), and no collection holds
+   * any lock while it waits for readers. */
+  bool inWindow =
+    dstHH->depth >= 1
+    && s->wsQueueTop != BOGUS_OBJPTR
+    && ES_contains(NULL, dst);
+  if (inWindow)
+    enterEntangledRead(s);
+#endif
+
   objptr readVal = __atomic_load_n(field, __ATOMIC_ACQUIRE);
   if (dstHH->depth >= 1 && isObjptr(readVal) && s->wsQueueTop!=BOGUS_OBJPTR) {
     pointer currp = objptrToPointer(readVal, NULL);
@@ -320,6 +338,11 @@ void Assignable_writeBarrier(
       HM_HH_addRootForCollector(s, currHH, currp);
     }
   }
+
+#ifdef DETECT_ENTANGLEMENT
+  if (inWindow)
+    leaveEntangledRead(s);
+#endif
 
   /* If src does not reference an object, then no need to check for
    * down-pointers. */
