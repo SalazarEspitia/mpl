@@ -402,6 +402,15 @@ void HM_HHC_collectLocal(GC_state s, uint32_t desiredScope)
   /* ===================================================================== */
   /* ===================================================================== */
 
+#ifdef DETECT_ENTANGLEMENT
+  /* An entangled reader may hold an object of this scope that it loaded from
+   * a field this thread has overwritten since, and not have pinned and
+   * remembered it yet. Let every such read finish before the walk below,
+   * which is what keeps the object. See "The entangled-read window" in
+   * assign.c. */
+  Assignable_waitForEntangledReads(s);
+#endif
+
   /* SAM_NOTE: the name "promotion" is no longer true but these trace
    * events are hardcoded, ugh. */
   Trace0(EVENT_PROMOTION_ENTER);
