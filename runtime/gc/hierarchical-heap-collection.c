@@ -257,6 +257,98 @@ static void probeR0LateEntries(GC_state s, HM_HierarchicalHeap hh, uint32_t minD
   if (any) __atomic_fetch_add(&probeR0Collections, 1, __ATOMIC_SEQ_CST);
 }
 
+/* PROBE (test only): heap chunks this LGC is about to free although a suspect
+ * entry still counts on them (chunk->numSuspects != 0: the condition of #278's
+ * assertion in HM_freeChunkWithInfo, which the debug runtime hit). For each,
+ * look for remembered-set entries whose object is in the chunk, in every
+ * level of the from-space path (private and public lists, ancestors too) and
+ * in the to-space levels, to tell whether the entry was there (and walked) or
+ * missing. */
+static uint64_t probeR0SuspectFrees = 0;
+static uint64_t probeR0SuspectFreesNoEntry = 0;
+static uint64_t probeR0SuspectPrinted = 0;
+static int probeR0SuspectInited = 0;
+
+static void probeR0SuspectReport(void) {
+  fprintf(stderr, "r0probe: chunks freed by an LGC with suspect entries counting on them %"PRIu64
+          " (no remembered entry into the chunk found %"PRIu64")\n",
+          __atomic_load_n(&probeR0SuspectFrees, __ATOMIC_SEQ_CST),
+          __atomic_load_n(&probeR0SuspectFreesNoEntry, __ATOMIC_SEQ_CST));
+}
+
+/* entries in list (from its first chunk, each to its frontier) whose object is in chunk c */
+static int probeR0CountIn(HM_chunk first, HM_chunk c, objptr *found) {
+  int n = 0;
+  for (HM_chunk k = first; NULL != k; k = __atomic_load_n(&(k->nextChunk), __ATOMIC_SEQ_CST)) {
+    pointer p = HM_getChunkStart(k);
+    pointer f = __atomic_load_n(&(k->frontier), __ATOMIC_SEQ_CST);
+    for (; p + sizeof(struct HM_remembered) <= f; p += sizeof(struct HM_remembered)) {
+      objptr o = __atomic_load_n(&(((HM_remembered)p)->object), __ATOMIC_SEQ_CST);
+      if (0 == o) break;
+      if ((HM_chunk)blockOf(objptrToPointer(o, NULL)) == c) { n++; *found = o; }
+    }
+  }
+  return n;
+}
+
+static void probeR0SuspectChunks(GC_state s, HM_HierarchicalHeap hh, uint32_t minDepth,
+                                 uint32_t maxDepth, HM_HierarchicalHeap *toSpace) {
+  if (!__atomic_load_n(&probeR0SuspectInited, __ATOMIC_ACQUIRE)) {
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&probeR0SuspectInited, &expected, 1, false,
+                                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      atexit(probeR0SuspectReport);
+  }
+  for (HM_HierarchicalHeap cursor = hh;
+       NULL != cursor && HM_HH_getDepth(cursor) >= minDepth;
+       cursor = cursor->nextAncestor)
+  {
+    for (HM_chunk c = HM_HH_getChunkList(cursor)->firstChunk; NULL != c; c = c->nextChunk) {
+      uint32_t ns = __atomic_load_n(&(c->numSuspects), __ATOMIC_SEQ_CST);
+      if (0 == ns || c->retireChunk) continue;
+      __atomic_fetch_add(&probeR0SuspectFrees, 1, __ATOMIC_SEQ_CST);
+      char where[1024]; int w = 0; int total = 0; objptr found = BOGUS_OBJPTR;
+      where[0] = '\0';
+      for (HM_HierarchicalHeap a = hh; NULL != a; a = a->nextAncestor) {
+        HM_remSet rs = HM_HH_getRemSet(a);
+        if (NULL == rs) continue;
+        int np = probeR0CountIn(rs->private.firstChunk, c, &found);
+        int nq = probeR0CountIn(__atomic_load_n(&(rs->public.firstChunk), __ATOMIC_SEQ_CST), c, &found);
+        total += np + nq;
+        if ((np || nq) && w < 900)
+          w += snprintf(where + w, sizeof(where) - w, " from-path depth %"PRIu32": private %d public %d;",
+                        HM_HH_getDepth(a), np, nq);
+      }
+      for (uint32_t d = 0; d <= maxDepth; d++) {
+        if (NULL == toSpace[d]) continue;
+        HM_remSet rs = HM_HH_getRemSet(toSpace[d]);
+        if (NULL == rs) continue;
+        int np = probeR0CountIn(rs->private.firstChunk, c, &found);
+        int nq = probeR0CountIn(__atomic_load_n(&(rs->public.firstChunk), __ATOMIC_SEQ_CST), c, &found);
+        total += np + nq;
+        if ((np || nq) && w < 900)
+          w += snprintf(where + w, sizeof(where) - w, " to-space depth %"PRIu32": private %d public %d;",
+                        d, np, nq);
+      }
+      if (0 == total) __atomic_fetch_add(&probeR0SuspectFreesNoEntry, 1, __ATOMIC_SEQ_CST);
+      if (__atomic_fetch_add(&probeR0SuspectPrinted, 1, __ATOMIC_SEQ_CST) < 20) {
+        GC_header h = (BOGUS_OBJPTR != found) ? getHeader(objptrToPointer(found, NULL)) : 0;
+        fprintf(stderr,
+          "r0probe: proc %"PRIu32" LGC #%"PRIu64" scope [%"PRIu32",%"PRIu32"] frees chunk %p (level depth %"PRIu32
+          ", multi %d) with numSuspects %"PRIu32"; remembered entries into it: %d%s%s",
+          s->procNumber, s->cumulativeStatistics->numHHLocalGCs, minDepth, maxDepth, (void *)c,
+          HM_HH_getDepth(cursor), (int)c->mightContainMultipleObjects, ns, total,
+          total ? " (" : "", where);
+        if (BOGUS_OBJPTR != found)
+          fprintf(stderr, " ) e.g. object "FMTOBJPTR" header 0x%"PRIx64" pin %d unpin-depth %"PRIu32,
+                  found, (uint64_t)h, isFwdHeader(h) ? -1 : (int)pinType(h),
+                  isFwdHeader(h) ? 0 : unpinDepthOfH(h));
+        fprintf(stderr, "\n");
+      }
+    }
+  }
+}
+
 uint32_t minDepthWithoutCC(GC_thread thread)
 {
   assert(thread != NULL);
@@ -794,6 +886,7 @@ void HM_HHC_collectLocal(GC_state s, uint32_t desiredScope)
    * the from-space level). Counts at exit; the first MPL_R0PROBE_PRINT
    * (default 20) printed to stderr. */
   probeR0LateEntries(s, hh, minDepth);
+  probeR0SuspectChunks(s, hh, minDepth, maxDepth, toSpace);
 
   /* Free old chunks and find the tail (upper segment) of the original hh
    * that will be merged with the toSpace */
