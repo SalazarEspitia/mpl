@@ -6,6 +6,64 @@
  * MLton is released under a HPND-style license.
  * See the file MLton-LICENSE for details.
  */
+
+/* The entangled-read window.
+ *
+ * A reader that loads an object o from a field of an entanglement suspect
+ * holds nothing that keeps o alive until its barrier has pinned o and
+ * remembered it (make_entangled). If, in between, the owner of o's heap
+ * overwrites the field and collects, the collection doesn't reach o and
+ * frees o's chunk under the reader.
+ *
+ * So the barrier announces the window: it makes this processor's counter odd
+ * and issues a full fence before it loads the field, and makes the counter
+ * even again once o is pinned and remembered. A local collection, before it
+ * walks the remembered sets, issues a full fence and waits for every other
+ * processor whose counter is odd to leave its window
+ * (Assignable_waitForEntangledReads). As in Dekker's algorithm, at least one
+ * side sees the other: either the collection sees the reader inside the
+ * window and waits, so that the reader's pin and entry are visible to the
+ * walk; or the reader loads the field after the collection has started, and
+ * as the collection runs on the owner's processor, the owner's stores are
+ * done and the field holds what the collection traces.
+ *
+ * The counters live in one array shared by all processors, one cache line
+ * apart (like the announcements in ebr.c). Only processor p writes counter p.
+ */
+
+#define ENTANGLED_READS_PADDING 16
+
+static inline size_t *entangledReadsCounter(GC_state s, uint32_t p) {
+  return &(s->entangledReads[ENTANGLED_READS_PADDING * p]);
+}
+
+void Assignable_initEntangledReads(GC_state s) {
+  s->entangledReads =
+    calloc(s->numberOfProcs * ENTANGLED_READS_PADDING, sizeof(size_t));
+  if (NULL == s->entangledReads)
+    DIE("could not allocate the entangled-read counters");
+}
+
+void Assignable_waitForEntangledReads(GC_state s) {
+  /* Pairs with the fence in enterEntangledRead: the stores this processor
+   * made before the collection are ordered before the loads below. */
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  for (uint32_t p = 0; p < s->numberOfProcs; p++) {
+    if (p == (uint32_t)s->procNumber)
+      continue;
+    size_t *counter = entangledReadsCounter(s, p);
+    size_t seen = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
+    if (0 == seen % 2)
+      continue;
+    /* Processor p is inside an entangled read: wait until it leaves that
+     * read (the counter moves on; the read never waits for anything). */
+    size_t terminateCheckCounter = 0;
+    while (__atomic_load_n(counter, __ATOMIC_ACQUIRE) == seen) {
+      GC_MayTerminateThreadRarely(s, &terminateCheckCounter);
+    }
+  }
+}
+
 #ifdef DETECT_ENTANGLEMENT
 
 objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
