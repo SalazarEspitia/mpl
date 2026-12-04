@@ -40,6 +40,21 @@ GC_header getHeader (pointer p) {
   return h;
 }
 
+/* getHeaderRelaxed (p)
+ *
+ * Returns the header for the object pointed to by p, read with a relaxed
+ * atomic load. Use it where another thread may change the same header at
+ * the same time with an atomic read-modify-write: a reader's pin
+ * (pinObjectInfo) or suspect mark (mark_suspect), the join's clear of the
+ * suspect bit, an unpin, a concurrent collection's mark bit (markObj), or
+ * markAndAdd's CAS of a forwarding pointer. A plain load there is a data
+ * race in C11, although it compiles to the same instruction on x86-64 and
+ * AArch64.
+ */
+GC_header getHeaderRelaxed (pointer p) {
+  return __atomic_load_n(getHeaderp(p), __ATOMIC_RELAXED);
+}
+
 GC_header getRacyHeader (pointer ptr) {
   GC_header header = getHeader(ptr);
   while (isFwdHeader(header)) {

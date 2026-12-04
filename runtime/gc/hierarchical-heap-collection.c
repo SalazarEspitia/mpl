@@ -1056,7 +1056,9 @@ objptr relocateObject(
   pointer p = objptrToPointer(op, NULL);
   assert(!hasFwdPtr(p));
   assert(HM_HH_isLevelHead(tgtHeap));
-  GC_header header = getHeader(p);
+  /* in the concurrent phase a reader may pin p at the same time; the CAS
+   * below checks that the header is still this one */
+  GC_header header = getHeaderRelaxed(p);
   assert (!isFwdHeader(header));
 
   if (pinType(header) != PIN_NONE)
@@ -1277,7 +1279,7 @@ void markAndAdd(
     tryUnpinWithDepth(op, opDepth);
   }
 
-  enum PinType pt = pinType(getHeader(p));
+  enum PinType pt = pinType(getHeaderRelaxed(p));
 
   if (pt == PIN_DOWN)
   {
@@ -1405,7 +1407,7 @@ void addEntangledToRemSet(
   uint32_t opDepth,
   struct ForwardHHObjptrArgs *args) {
   pointer p = objptrToPointer(op, NULL);
-  GC_header header = getHeader(p);
+  GC_header header = getHeaderRelaxed(p);
 
   if (pinType(header) == PIN_ANY && !CC_isPointerMarked(p))
   {

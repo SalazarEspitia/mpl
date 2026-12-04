@@ -482,7 +482,7 @@ objptr manage_entangled(
   }
 
   uint32_t unpinDepth = lcaHeapDepth(reader, allocator);
-  GC_header header = getHeader(objptrToPointer (ptr, NULL));
+  GC_header header = getHeaderRelaxed(objptrToPointer (ptr, NULL));
 
 
   uint32_t current_ud = unpinDepthOfH(header);

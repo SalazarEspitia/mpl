@@ -82,6 +82,7 @@ COMPILE_TIME_ASSERT(sizeof_objptr__eq__sizeof_header,
 
 static inline GC_header* getHeaderp (pointer p);
 static inline GC_header getHeader (pointer p);
+static inline GC_header getHeaderRelaxed (pointer p);
 static inline GC_header getRacyHeader (pointer p);
 static inline GC_header buildHeaderFromTypeIndex(uint32_t t);
 
