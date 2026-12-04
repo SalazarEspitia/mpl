@@ -158,6 +158,22 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
   return new_src;
 }
 
+/* Assignable_decheckObjptr's check of src, read from a field of the suspect
+ * dstp, for a caller already inside the window. */
+static inline objptr decheckInWindow(GC_state s, pointer dstp, objptr src)
+{
+  (void)dstp;
+  objptr new_src = src;
+  if (isObjptr(src) && !decheck(s, src))
+  {
+    assert (isMutable(s, dstp));
+    s->cumulativeStatistics->numEntanglements++;
+    new_src = manage_entangled(s, src, getThreadCurrent(s)->decheckState);
+    assert (isPinned(new_src));
+  }
+  return new_src;
+}
+
 /* A compare-and-swap of an objptr field (RefP_cas and ArrayP_cas in
  * c-chunk.h). A failed one takes the field's value just as a read does, so
  * it needs the window too, opened before the value is taken. The suspect bit
@@ -166,7 +182,19 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
  * if it still holds the value returned, the failure stands as if made there;
  * if not, one more compare-and-swap inside the window, whose result stands.
  * Once, not a loop: other tasks' stores could otherwise hold the window, and
- * a collection, open. */
+ * a collection, open.
+ *
+ * The ML code takes a result equal to x as "swapped". A failed swap can find
+ * an older address of x's object (forwarded by a local collection, not yet
+ * written back by markAndAdd); manage_entangled maps it to x, which would
+ * report a swap not done. So swap again, inside the window, expecting the
+ * address found. That swap stands: the collection writes x back with a
+ * compare-and-swap (writeBackField), which leaves a changed field alone. If
+ * the field changed meanwhile, check the new value the same way. This loop
+ * can't stop after one try, as x must mean swapped; it goes on only while
+ * other tasks keep storing x's object into the field, and with no other
+ * writer makes at most two more swaps. The older address stays valid under
+ * EBR (retireChunk). */
 objptr Assignable_casObjptr(
   GC_state s,
   objptr dst,
@@ -197,16 +225,23 @@ objptr Assignable_casObjptr(
     res = __sync_val_compare_and_swap(field, x, y);
   }
 
-  objptr new_res = res;
-  if (isObjptr(res) && !decheck(s, res))
+  objptr new_res = decheckInWindow(s, dstp, res);
+  if (res != x)
   {
-    assert (isMutable(s, dstp));
-    s->cumulativeStatistics->numEntanglements++;
-    new_res = manage_entangled(s, res, getThreadCurrent(s)->decheckState);
-    assert (isPinned(new_res));
+    /* Not done. If res is an older address of x's object, swap again. */
+    objptr found = res;
+    while (new_res == x)
+    {
+      objptr now = __sync_val_compare_and_swap(field, found, y);
+      if (now == found)
+        break;
+      found = now;
+      new_res = (found == x) ? x : decheckInWindow(s, dstp, found);
+    }
   }
   leaveEntangledRead(s);
-  assert (!isObjptr(new_res) || !hasFwdPtr(objptrToPointer(new_res, NULL)));
+  assert (new_res == x || !isObjptr(new_res)
+          || !hasFwdPtr(objptrToPointer(new_res, NULL)));
   return new_res;
 }
 
