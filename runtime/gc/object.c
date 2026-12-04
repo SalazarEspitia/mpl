@@ -55,11 +55,21 @@ GC_header getHeaderRelaxed (pointer p) {
   return __atomic_load_n(getHeaderp(p), __ATOMIC_RELAXED);
 }
 
+/* getRacyHeader (ptr)
+ *
+ * Returns the header of the current copy of the object at ptr, following
+ * forwarding pointers. A concurrent relocation (markAndAdd) may install one
+ * at the same time, with a CAS, after copying the object. The acquire fence
+ * pairs with that CAS: the copy's header and contents, written before it,
+ * are visible to the loads that follow. Headers that are not forwarded cost
+ * a relaxed load only.
+ */
 GC_header getRacyHeader (pointer ptr) {
-  GC_header header = getHeader(ptr);
+  GC_header header = getHeaderRelaxed(ptr);
   while (isFwdHeader(header)) {
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
     ptr = (pointer) header;
-    header = getHeader(ptr);
+    header = getHeaderRelaxed(ptr);
   }
   return header;
 }

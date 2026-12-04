@@ -81,11 +81,14 @@ objptr pinObjectInfo(
       ((GC_header)unpinDepth) << UNPIN_DEPTH_SHIFT == (UNPIN_DEPTH_MASK & ((GC_header)unpinDepth) << UNPIN_DEPTH_SHIFT));
   while (true)
   {
-    GC_header header = getHeader(p);
+    GC_header header = getHeaderRelaxed(p);
     uint32_t newUnpinDepth;
     if (isFwdHeader(header))
     {
       assert(pt != PIN_DOWN);
+      /* pairs with the CAS that installed the forwarding pointer
+       * (relocateObject): the copy is visible from here on */
+      __atomic_thread_fence(__ATOMIC_ACQUIRE);
       op = getFwdPtr(p);
       p = objptrToPointer(op, NULL);
       continue;
