@@ -24,6 +24,10 @@ PRIVATE objptr Assignable_readBarrier(
 
 PRIVATE objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src);
 
+/* probe-f1-cas: measurement only (probe-f1.c) */
+PRIVATE objptr Probe_f1Cas(GC_state s, objptr dst, objptr x, objptr res, uint32_t kind);
+PRIVATE void Probe_f1Report(int32_t round);
+
 #endif  /* MLTON_GC_INTERNAL_BASIS */
 
 #endif  /* ASSIGN_H */

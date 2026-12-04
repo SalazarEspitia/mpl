@@ -115,3 +115,4 @@ extern C_Pthread_Key_t gcstate_key;
 #include "gc/weak.c"
 #include "gc/world.c"
 #include "gc/decheck.c"
+#include "gc/probe-f1.c" /* probe-f1-cas: measurement only */
