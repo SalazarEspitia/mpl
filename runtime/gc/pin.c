@@ -89,7 +89,7 @@ objptr pinObjectInfo(
       /* pairs with the CAS that installed the forwarding pointer
        * (relocateObject): the copy is visible from here on */
       __atomic_thread_fence(__ATOMIC_ACQUIRE);
-      op = getFwdPtr(p);
+      op = (objptr)header;
       p = objptrToPointer(op, NULL);
       continue;
     }
