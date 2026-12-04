@@ -10,6 +10,10 @@
  * Assignable_decheckObjptr follows A's forwarding pointer and returns A',
  * which equals the expected value, so the ML code takes the swap as done.
  *
+ * Headers are read with getHeader (one word, no following): getRacyHeader
+ * follows forwarding pointers itself, so the first version of this probe
+ * (ec1c00a48) never saw a forwarded header.
+ *
  * Nothing here changes what the swap does or returns: it reads headers before
  * calling Assignable_decheckObjptr, which it then calls exactly as the
  * unprobed code does, counts, and prints.
@@ -70,7 +74,7 @@ static inline void probe_f1_bump(int kind, int k) {
 static bool probe_f1_chainReaches(objptr op, objptr target) {
   for (int i = 0; i < 4; i++) {
     if (!isObjptr(op)) return FALSE;
-    GC_header h = getRacyHeader(objptrToPointer(op, NULL));
+    GC_header h = getHeader(objptrToPointer(op, NULL));
     if (!isFwdHeader(h)) return FALSE;
     op = (objptr)h;
     if (op == target) return TRUE;
@@ -79,7 +83,7 @@ static bool probe_f1_chainReaches(objptr op, objptr target) {
 }
 
 static bool probe_f1_isFwd(objptr op) {
-  return isObjptr(op) && isFwdHeader(getRacyHeader(objptrToPointer(op, NULL)));
+  return isObjptr(op) && isFwdHeader(getHeader(objptrToPointer(op, NULL)));
 }
 
 objptr Probe_f1Cas(GC_state s, objptr dst, objptr x, objptr res, uint32_t kind) {
@@ -93,7 +97,7 @@ objptr Probe_f1Cas(GC_state s, objptr dst, objptr x, objptr res, uint32_t kind) 
   bool resToX = resFwd && probe_f1_chainReaches(res, x);
   bool xToRes = xFwd && probe_f1_chainReaches(x, res);
   bool xPinned = isObjptr(x) && !xFwd
-    && pinType(getRacyHeader(objptrToPointer(x, NULL))) != PIN_NONE;
+    && pinType(getHeader(objptrToPointer(x, NULL))) != PIN_NONE;
   bool dstSusp = ES_contains(NULL, dst);
   uint32_t dstDepth = HM_getObjptrDepth(dst);
 
