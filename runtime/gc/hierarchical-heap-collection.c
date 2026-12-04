@@ -1263,7 +1263,10 @@ void markAndAdd(
     assert(!hasFwdPtr(objptrToPointer(fop, NULL)));
     assert(isObjptrInToSpace(fop, args));
     assert(HM_getObjptrDepth(fop) == opDepth);
-    *opp = fop; // SAM_UNSAFE :: potential bug here because race with reader
+    // SAM_UNSAFE :: potential bug here because race with reader
+    /* release: a reader that loads fop from this field (an acquire load in
+     * the read barrier) sees the copy's header and contents */
+    __atomic_store_n(opp, fop, __ATOMIC_RELEASE);
     return;
   }
   else if (CC_isPointerMarked(p)) {
@@ -1301,7 +1304,8 @@ void markAndAdd(
     if (relocateSuccess)
     {
       chunk->retireChunk = true;
-      *opp = op_new;
+      /* release, as for fop above: readers may load this field now */
+      __atomic_store_n(opp, op_new, __ATOMIC_RELEASE);
       assert(!hasFwdPtr(objptrToPointer(op_new, NULL)));
       CC_workList_push(s, &(args->worklist), op_new);
     }
