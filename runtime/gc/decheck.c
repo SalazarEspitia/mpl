@@ -375,7 +375,10 @@ inline void traverseAndCheck(
 #endif
 
 static inline objptr getRacyFwdPtr(pointer p) {
-  while (isFwdHeader(getHeader(p))) {
+  while (isFwdHeader(getHeaderRelaxed(p))) {
+    /* pairs with the CAS that installed the forwarding pointer, as in
+     * getRacyHeader */
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
     p = objptrToPointer(getFwdPtr(p), NULL);
   }
   return pointerToObjptr(p, NULL);
