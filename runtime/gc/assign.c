@@ -207,8 +207,14 @@ objptr Assignable_casObjptr(
   objptr res = __sync_val_compare_and_swap(field, x, y);
   if (res == x)
   {
-    /* It succeeded: the caller already held x. */
-    return Assignable_decheckObjptr(s, dst, res);
+    /* It succeeded: the caller already held x. Return x even when the check
+     * gives another address: x can be an address the caller took without
+     * the barrier managing it (the destination was not yet a suspect, or the
+     * compiled fast path skipped the barrier), forwarded since. The check
+     * follows the forwarding pointer, and its result would report the done
+     * swap as refused. */
+    (void)Assignable_decheckObjptr(s, dst, res);
+    return x;
   }
 
   s->cumulativeStatistics->numDisentanglementChecks++;
@@ -231,7 +237,12 @@ objptr Assignable_casObjptr(
   }
 
   objptr new_res = decheckInWindow(s, dstp, res);
-  if (res != x)
+  if (res == x)
+  {
+    /* A retry was done: return x, as above. */
+    new_res = x;
+  }
+  else
   {
     /* Not done. If res is an older address of x's object, swap again. */
     objptr found = res;
@@ -245,7 +256,8 @@ objptr Assignable_casObjptr(
     }
   }
   leaveEntangledRead(s);
-  assert (!isObjptr(new_res) || !hasFwdPtr(objptrToPointer(new_res, NULL)));
+  assert (new_res == x || !isObjptr(new_res)
+          || !hasFwdPtr(objptrToPointer(new_res, NULL)));
   return new_res;
 }
 
