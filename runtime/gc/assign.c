@@ -152,6 +152,22 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
   return new_src;
 }
 
+/* Assignable_decheckObjptr's check of src, read from a field of the suspect
+ * dstp, for a caller already inside the window. */
+static inline objptr decheckInWindow(GC_state s, pointer dstp, objptr src)
+{
+  (void)dstp;
+  objptr new_src = src;
+  if (isObjptr(src) && !decheck(s, src))
+  {
+    assert (isMutable(s, dstp));
+    s->cumulativeStatistics->numEntanglements++;
+    new_src = manage_entangled(s, src, getThreadCurrent(s)->decheckState);
+    assert (isPinned(new_src));
+  }
+  return new_src;
+}
+
 /* A compare-and-swap of an objptr field (RefP_cas and ArrayP_cas in
  * c-chunk.h). A failed one takes the field's value just as a read does, so
  * it needs the window too, opened before the value is taken. The suspect bit
@@ -160,7 +176,27 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
  * checks that the field still holds the value it returned, and tries again
  * if not. A failure checked this way is the same as one made at the check,
  * and the value it returns was in the field inside the window. (A retry that
- * succeeds returns x, which the caller already held.) */
+ * succeeds returns x, which the caller already held.)
+ *
+ * The ML code takes a result equal to x as "the swap was done". The value a
+ * failed swap found can be an older address of x's object: a local
+ * collection has forwarded the object to x and has not yet written x back
+ * into this field (markAndAdd), and the caller's entangled read through the
+ * read barrier followed the forwarding pointer. manage_entangled follows the
+ * same forwarding pointer and turns the value found into x, so returning its
+ * result would report a swap that was not done. The field does hold x's
+ * object, so swap again, inside the window, expecting the address the field
+ * holds. That swap stands: the first phase writes x back with a
+ * compare-and-swap (writeBackField), which leaves a field that changed. If
+ * it fails too, the field changed meanwhile (the write-back, or another
+ * task's store): look at the new value the same way; it was taken inside
+ * the window. The result equals x only if a swap was done. Each extra swap
+ * follows a change of the field by another thread; with no other writer
+ * there are at most two, over the older address and then over x. The older
+ * address's memory is not reused for another object meanwhile: the
+ * collection retires the chunks it moved such objects out of through EBR
+ * (retireChunk), the guarantee the read barrier relies on when it follows a
+ * forwarding pointer. */
 objptr Assignable_casObjptr(
   GC_state s,
   objptr dst,
@@ -194,13 +230,19 @@ objptr Assignable_casObjptr(
     }
   }
 
-  objptr new_res = res;
-  if (isObjptr(res) && !decheck(s, res))
+  objptr new_res = decheckInWindow(s, dstp, res);
+  if (res != x)
   {
-    assert (isMutable(s, dstp));
-    s->cumulativeStatistics->numEntanglements++;
-    new_res = manage_entangled(s, res, getThreadCurrent(s)->decheckState);
-    assert (isPinned(new_res));
+    /* Not done. If res is an older address of x's object, swap again. */
+    objptr found = res;
+    while (new_res == x)
+    {
+      objptr now = __sync_val_compare_and_swap(field, found, y);
+      if (now == found)
+        break;
+      found = now;
+      new_res = (found == x) ? x : decheckInWindow(s, dstp, found);
+    }
   }
   leaveEntangledRead(s);
   assert (!isObjptr(new_res) || !hasFwdPtr(objptrToPointer(new_res, NULL)));
