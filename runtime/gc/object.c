@@ -165,13 +165,17 @@ pointer advanceToObjectData (ARG_USED_FOR_ASSERT GC_state s, pointer p) {
 
 /* return the size of the object pointed to by p */
 size_t objectSize(GC_state s, pointer p) {
-  GC_header header;
+  return objectSizeH(s, getHeader(p), p);
+}
+
+/* the same, from a header of p that the caller has already loaded (only its
+ * type bits are used) */
+size_t objectSizeH(GC_state s, GC_header header, pointer p) {
   uint16_t bytesNonObjptrs;
   uint16_t numObjptrs;
   GC_objectTypeTag tag;
   size_t result;
 
-  header = getHeader(p);
   splitHeader(s, header, &tag, NULL, &bytesNonObjptrs, &numObjptrs);
 
   if (NORMAL_TAG == tag || WEAK_TAG == tag) {

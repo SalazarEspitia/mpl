@@ -186,5 +186,6 @@ static inline bool isMutable(GC_state s, pointer p);
 static inline bool isMutableH(GC_state s, GC_header h);
 static inline pointer advanceToObjectData (GC_state s, pointer p);
 static inline size_t objectSize(GC_state s, pointer p);
+static inline size_t objectSizeH(GC_state s, GC_header header, pointer p);
 
 #endif /* (defined (MLTON_GC_INTERNAL_FUNCS)) */
