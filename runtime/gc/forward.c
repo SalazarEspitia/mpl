@@ -34,5 +34,5 @@ bool isFwdHeader (GC_header h) {
  * Returns true if the object pointed to by p has a valid forwarding pointer.
  */
 bool hasFwdPtr (pointer p) {
-  return isFwdHeader (getHeader(p));
+  return isFwdHeader (getHeaderRelaxed(p));
 }
