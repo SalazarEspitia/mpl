@@ -112,15 +112,15 @@ void growStackCurrent(GC_state s) {
   s->cumulativeStatistics->bytesAllocated += stackSize;
   /* Count the new chunk towards the next collection too, as HM_HH_extend
    * counts a fresh heap chunk and newThreadWithStack a new thread's stack
-   * chunk (by chunk size). Otherwise a stack that grows adds chunks to the
-   * heap that HM_HH_desiredCollectionScope doesn't see: with little other
-   * allocation, the heap's size stays over 4 times the count, and the heap
-   * is never collected, even when the threads that grew those stacks are
-   * dead. The old chunk stays in the list until a collection frees it. Growth
-   * in place (above) stays within a chunk already counted when it was made.
-   * The count is the running thread's; before the boot it moves with the one
-   * heap on a switch (handOverHeapBeforeBoot), so it isn't lost when that
-   * thread dies. */
+   * chunk (by chunk size, what the heap's chunk list grows by). Otherwise a
+   * stack that grows adds chunks that HM_HH_desiredCollectionScope doesn't
+   * see: with little other allocation, the heap's size stays over 4 times the
+   * count, and the heap is never collected, even when the threads that grew
+   * those stacks are dead. The old chunk stays in the list until a collection
+   * frees it. Growth in place (above) adds no chunk, so there is nothing to
+   * count. The count is the running thread's: before the boot it moves with
+   * the one heap on a switch (handOverHeapBeforeBoot), so it isn't lost when
+   * that thread dies; after the boot a join adds it to the parent's. */
   HM_HH_addRecentBytesAllocated(getThreadCurrent(s), HM_getChunkSize(newChunk));
 
   copyStack(s, getStackCurrent(s), stack);
