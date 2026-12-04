@@ -422,7 +422,12 @@ void make_entangled(
       new_ptr = pinObjectInfo(s, ptr, unpinDepth, PIN_ANY, &headerChange, &pinChange);
       assert(pinType(getHeader(objptrToPointer(new_ptr, NULL))) == PIN_ANY);
     }
-    if (pinChange && addToRemSet)
+    /* The root gets an entangled entry whenever the walk manages it, not
+     * only when its pin type changes: a root that is already PIN_ANY and
+     * whose unpin depth is lowered here may be pinned below its depth with
+     * no other entry naming it (the walk that pinned it first may have
+     * reached it as a child, which gets no entry). */
+    if (addToRemSet)
     {
       struct HM_remembered remElem_ = {.object = new_ptr, .from = BOGUS_OBJPTR};
       HM_HH_rememberAtLevel(s, HM_getLevelHead(chunk), &(remElem_), true);
