@@ -21,6 +21,9 @@
  * Per kind (0 = RefP, 1 = ArrayP), with x the expected value, res the value
  * the hardware swap found and ret = Assignable_decheckObjptr(res):
  *   ok              res == x: the swap was done.
+ *   okRetNotX       (also counted in ok) res == x but ret != x: the swap was
+ *                   done and the ML code takes it as refused (the review's
+ *                   C2: x a stale address the barrier didn't manage).
  *   claimFwdToX     res != x, ret == x, and res's forwarding chain reaches x
  *                   (F1's interleaving: the field holds an older copy of x).
  *   claimOther      res != x, ret == x, any other way.
@@ -52,13 +55,14 @@ enum {
   PF_REF_RET_IS_RES,
   PF_REF_DST_NOT_SUSP,
   PF_REF_X_PINNED,
+  PF_OK_RET_NOT_X,
   PF_N
 };
 
 static const char *probe_f1_names[PF_N] = {
   "ok", "claimFwdToX", "claimOther",
   "refXFwdToRes", "refXFwdOther", "refResFwd", "refPlain",
-  "refRetIsRes", "refDstNotSusp", "refXPinned"
+  "refRetIsRes", "refDstNotSusp", "refXPinned", "okRetNotX"
 };
 
 static uint64_t probe_f1_count[2][PF_N];
@@ -89,7 +93,15 @@ static bool probe_f1_isFwd(objptr op) {
 objptr Probe_f1Cas(GC_state s, objptr dst, objptr x, objptr res, uint32_t kind) {
   if (res == x) {
     probe_f1_bump(kind, PF_OK);
-    return Assignable_decheckObjptr(s, dst, res);
+    objptr r = Assignable_decheckObjptr(s, dst, res);
+    if (r != x) {
+      probe_f1_bump(kind, PF_OK_RET_NOT_X);
+      uint64_t n = __atomic_fetch_add(&probe_f1_nlog, 1, __ATOMIC_RELAXED);
+      if (n < PF_LOGMAX)
+        fprintf(stderr, "PF1LOG %s okRetNotX dst=" FMTOBJPTR " x=" FMTOBJPTR " ret=" FMTOBJPTR " proc=%d\n",
+                kind ? "ArrayP" : "RefP", dst, x, r, s->procNumber);
+    }
+    return r;
   }
   /* read the headers first: Assignable_decheckObjptr may pin */
   bool xFwd = probe_f1_isFwd(x);
