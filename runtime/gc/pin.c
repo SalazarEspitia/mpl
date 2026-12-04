@@ -121,7 +121,9 @@ objptr pinObjectInfo(
         bool didPinChange = (nt != pinType(header));
         *pinChange = didPinChange;
         if (nt == PIN_ANY && didPinChange) {
-          size_t sz = objectSize(s, p);
+          /* from the header this CAS installed: other readers may pin or
+           * mark p at the same time */
+          size_t sz = objectSizeH(s, newHeader, p);
           s->cumulativeStatistics->bytesPinnedEntangled += sz;
           __sync_fetch_and_add(
             &(s->cumulativeStatistics->currentPhaseBytesPinnedEntangled),
