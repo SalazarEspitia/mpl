@@ -877,6 +877,20 @@ void CC_collectWithRoots(
 
   // struct HM_chunkList pinnedChunks;
   // HM_initChunkList(&pinnedChunks);
+
+#ifdef DETECT_ENTANGLEMENT
+  /* An entangled reader may hold an object of this heap that it loaded from
+   * a field the owner overwrote before this collection was registered, so
+   * that neither the snapshot nor the write barrier's record of overwritten
+   * values has it, and not have pinned and remembered it yet. Let every such
+   * read finish before the remembered set is taken just below; see "The
+   * entangled-read window" in assign.c. The owner's stores happen before
+   * this point (through the registration and the switch to this collection),
+   * which is what the fence in the wait pairs with; values overwritten after
+   * the registration are recorded by the write barrier. */
+  Assignable_waitForEntangledReads(s);
+#endif
+
   CC_filterPinned(s, initialDepth, targetHH, lists.fromHead, lists.toHead);
 
   struct HM_foreachDownptrClosure forwardPinnedClosure =
@@ -1017,6 +1031,20 @@ void CC_collectWithRoots(
     chunk=tChunk;
   }
 #endif
+
+  /* Keep the chunks that suspect entries still point into, even though
+   * nothing in them is live: this collection can't find those entries to
+   * drop them, and the clear at a join writes the object's header (#261).
+   * No race with the counts: nothing in these chunks is reachable, so no
+   * entry can be added for them, and a count that goes to zero after it is
+   * read only means the chunk is kept until the next collection. */
+  for (HM_chunk chunk = HM_getChunkListFirstChunk(origList); chunk != NULL; )
+  {
+    HM_chunk next = chunk->nextChunk;
+    if (0 != __atomic_load_n(&(chunk->numSuspects), __ATOMIC_SEQ_CST))
+      saveChunk(chunk, &lists);
+    chunk = next;
+  }
 
   uint64_t bytesSaved =  HM_getChunkListUsedSize(repList);
   uint64_t bytesScanned =  HM_getChunkListUsedSize(repList)
