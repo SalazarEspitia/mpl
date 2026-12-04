@@ -493,7 +493,7 @@ objptr manage_entangled(
   assert(sourceDepth == 0 || unpinDepth <= getThreadCurrent(s)->currentDepth);
   unpinDepth = min(unpinDepth, getThreadCurrent(s)->currentDepth);
 
-  GC_header header = getHeader(objptrToPointer (ptr, NULL));
+  GC_header header = getHeaderRelaxed(objptrToPointer (ptr, NULL));
 
 
   uint32_t current_ud = unpinDepthOfH(header);

@@ -148,7 +148,7 @@ void unpinObject(objptr op) {
 
 bool isPinned(objptr op) {
   pointer p = objptrToPointer(op, NULL);
-  GC_header h = getHeader(p);
+  GC_header h = getHeaderRelaxed(p);
 
   /* have to check first that the header is valid
    * (otherwise, there could be a forward pointer in this spot)
@@ -162,19 +162,20 @@ bool isPinned(objptr op) {
 
 uint32_t unpinDepthOf(objptr op) {
   pointer p = objptrToPointer(op, NULL);
-  uint32_t d = unpinDepthOfH(getHeader(p));
+  uint32_t d = unpinDepthOfH(getHeaderRelaxed(p));
   return d;
 }
 
 bool tryUnpinWithDepth(objptr op, uint32_t opDepth) {
 
   pointer p = objptrToPointer(op, NULL);
-  GC_header header = getHeader(p);
+  GC_header header = getHeaderRelaxed(p);
   uint32_t d = unpinDepthOfH(header);
 
   if (d >= opDepth) {
+    /* from the header the CAS expects, not a second load */
     GC_header newHeader =
-        getHeader(p)
+        header
       & (~UNPIN_DEPTH_MASK)  // clear counter bits
       & (~PIN_MASK);         // clear mark bit
 
