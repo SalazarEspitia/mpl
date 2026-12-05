@@ -262,6 +262,60 @@ DONE:
   return p;
 }
 
+/* callIfIsObjptrAcquire (s, f, opp)
+ *
+ * callIfIsObjptr with an acquire load of the field: see
+ * foreachObjptrInImmutableObjectAcquire.
+ */
+void callIfIsObjptrAcquire (GC_state s, GC_foreachObjptrClosure f, objptr *opp) {
+  objptr op = __atomic_load_n(opp, __ATOMIC_ACQUIRE);
+  if (isObjptr(op)) {
+    f->fun(s, opp, op, f->env);
+  }
+}
+
+/* foreachObjptrInImmutableObjectAcquire (s, p, f)
+ *
+ * foreachObjptrInObject for the read barrier's traversal of an immutable
+ * object (make_entangled). A local collection may trace the same object in
+ * its concurrent phase and store the address of a relocated copy into a
+ * field with a release store (markAndAdd); the acquire load of each field
+ * pairs with it, so the reads of the object the field points to see the
+ * copy. The collectors' scans keep foreachObjptrInObject's plain loads.
+ *
+ * Immutable objects are normal objects and sequences; any other tag goes to
+ * foreachObjptrInObject.
+ */
+void foreachObjptrInImmutableObjectAcquire (GC_state s, pointer p,
+                                            GC_foreachObjptrClosure f) {
+  GC_header header = getRacyHeader(p);
+  GC_objectTypeTag tag;
+  uint16_t bytesNonObjptrs;
+  uint16_t numObjptrs;
+  splitHeader(s, header, &tag, NULL, &bytesNonObjptrs, &numObjptrs);
+
+  if (NORMAL_TAG == tag) {
+    p += bytesNonObjptrs;
+    pointer max = p + (numObjptrs * OBJPTR_SIZE);
+    for ( ; p < max; p += OBJPTR_SIZE)
+      callIfIsObjptrAcquire(s, f, (objptr*)p);
+  } else if (SEQUENCE_TAG == tag) {
+    if (0 == numObjptrs)
+      return;
+    size_t bytesPerElement = bytesNonObjptrs + (numObjptrs * OBJPTR_SIZE);
+    pointer last = p + (getSequenceLength(p) * bytesPerElement);
+    /* for each element: skip the non-pointers, then each pointer */
+    while (p < last) {
+      p += bytesNonObjptrs;
+      pointer next = p + (numObjptrs * OBJPTR_SIZE);
+      for ( ; p < next; p += OBJPTR_SIZE)
+        callIfIsObjptrAcquire(s, f, (objptr*)p);
+    }
+  } else {
+    foreachObjptrInObject(s, p, &trueObjptrPredicateClosure, f, FALSE);
+  }
+}
+
 
 /* ========================================================================= */
 
