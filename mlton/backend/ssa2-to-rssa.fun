@@ -178,6 +178,29 @@ structure CFunction =
           symbolScope = Private,
           target = Direct "GC_writeBarrier"}
 
+      (* The write barrier, then the store of src into dst as a release store
+       * (Assignable_writeBarrierStore): for a barriered update. *)
+      fun writeBarrierStore {obj, dst, src} =
+        T {args = Vector.new4 (Type.gcState(), obj, dst, src),
+           convention = Cdecl,
+           inline = false,
+           kind = Kind.Runtime {bytesNeeded = NONE,
+                                ensuresBytesFree = NONE,
+                                mayGC = false,
+                                maySwitchThreadsFrom = false,
+                                maySwitchThreadsTo = false,
+                                modifiesFrontier = true,
+                                readsStackTop = false,
+                                writesStackTop = false},
+           prototype = (Vector.new4 (CType.gcState,
+                                     CType.objptr,
+                                     CType.cpointer,
+                                     CType.objptr),
+                        NONE),
+          return = Type.unit,
+          symbolScope = Private,
+          target = Direct "GC_writeBarrierStore"}
+
       fun readBarrier {return, obj, field} =
         T {args = Vector.new3 (Type.gcState(), obj, field),
            convention = Cdecl,
@@ -1200,14 +1223,18 @@ fun convert (program as S.Program.T {functions, globals, main, ...},
                                       adds (ss' @ [theMove])
                                     else
                                       let
+                                        (* The runtime does the store, as a release store after
+                                         * the barrier, which may set the object's suspect bit:
+                                         * the read barrier's fast path (below) relies on that
+                                         * order. *)
                                         val args = Vector.new4 (GCState, Base.object baseOp, Operand.Address dst, src)
-                                        val func = CFunction.writeBarrier
+                                        val func = CFunction.writeBarrierStore
                                           {obj = Operand.ty (Base.object baseOp),
                                            dst = Operand.ty (Operand.Address dst),
                                            src = Operand.ty src}
                                       in
                                         split
-                                        (Vector.new0 (), Kind.CReturn {func = func}, theMove :: ss,
+                                        (Vector.new0 (), Kind.CReturn {func = func}, ss,
                                          fn l =>
                                          (ss',
                                           Transfer.CCall {args = args,
@@ -1983,11 +2010,23 @@ fun convert (program as S.Program.T {functions, globals, main, ...},
                                               case List.splitLast ss' of
                                                 (ss'', Bind stuff) => (ss'', stuff)
                                               | _ => Error.bug "SsaToRssa.translateStatementsTransfer: Select with read barrier: no final Bind statement"
-                                            (* optimistically perform the read first, as an acquire load, so the
-                                             * suspect-bit test below can't be done first. A writer sets the bit
-                                             * (in the write barrier's call) before it stores the field, so a reader
-                                             * that sees the new field sees the bit and takes the read barrier.
-                                             * Keep that order on the writer's side. *)
+                                            (* optimistically perform the read first, as an acquire load:
+                                             * the header load below must not be done before it, by the C
+                                             * compiler or by the processor. A writer sets the object's
+                                             * suspect bit (mark_suspect's __sync_fetch_and_or, a full
+                                             * barrier), or finds it set (an atomic load), and only then
+                                             * stores the field: with a release store in the runtime
+                                             * (Assignable_writeBarrierStore, called for a barriered
+                                             * update above), or with the swap of a compare-and-swap,
+                                             * which comes after its barrier call. So a reader whose
+                                             * acquire load reads the new field then sees the bit and takes
+                                             * the read barrier (in C11 terms, with this header load taken
+                                             * as relaxed; it is a plain load). This relies on that order
+                                             * on the writer's side: a plain store of the field, or one
+                                             * before the barrier's call, would break it.
+                                             * With two plain loads, the header could be read first (GCC
+                                             * moves it there; arm64 may reorder the loads), and the reader
+                                             * could take the new pointer without the barrier. *)
                                             val optVar = Var.newNoname ()
                                             val optVarOp = Operand.Var {var = optVar, ty = ty}
                                             val optRead = PrimApp {args = Vector.new1 (Operand.Address field),
