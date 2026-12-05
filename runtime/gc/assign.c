@@ -205,7 +205,7 @@ void Assignable_writeBarrier(
             dst, src);
       }
 
-      if (dd > 0 && !ES_contains(NULL, dst)) {
+      if (dd > 0 && !ES_containsAtomic(dst)) {
         HM_HierarchicalHeap dhh = HM_HH_getHeapAtDepth(s, getThreadCurrent(s), dd);
         ES_add(s, HM_HH_getSuspects(dhh), dst);
       }
@@ -223,5 +223,33 @@ void Assignable_writeBarrier(
     traverseAndCheck(s, &src, src, NULL);
   }
 
+}
+
+/* The write barrier, then the store of src into field, as a release store.
+ * The compiled code calls this for a barriered update of an objptr field
+ * (ssa2-to-rssa.fun), in place of the barrier followed by its own plain
+ * store. The barrier sets dst's suspect bit (ES_add's __sync_fetch_and_or,
+ * a full barrier), or finds it set by another thread (ES_containsAtomic, a
+ * relaxed load, then coherence); the release store keeps either before the
+ * store of src, on the processor and in the C11 model. The read barrier's
+ * fast path loads the field with an acquire load (CPointer_loadObjptrAcquire),
+ * then tests the bit: if it reads src, it then sees the bit and takes the
+ * read barrier. (In C11 terms that holds with the reader's header load taken
+ * as a relaxed load; in the compiled code it is a plain load, as the
+ * runtime's other tests of the bit are, so the pair is still formally racy
+ * when the reader gets the old field.) On x86-64 the release store is a
+ * plain mov; on arm64 an stlr. A compare-and-swap calls
+ * Assignable_writeBarrier instead, then stores with the swap itself
+ * (__sync_val_compare_and_swap, a full barrier), which orders the bit before
+ * the store as this release store does.
+ */
+void Assignable_writeBarrierStore(
+  GC_state s,
+  objptr dst,
+  objptr* field,
+  objptr src)
+{
+  Assignable_writeBarrier(s, dst, field, src);
+  __atomic_store_n(field, src, __ATOMIC_RELEASE);
 }
 
