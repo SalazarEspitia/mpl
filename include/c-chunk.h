@@ -55,6 +55,7 @@
 /* ------------------------------------------------- */
 
 extern void Assignable_writeBarrier(CPointer, Objptr, Objptr*, Objptr);
+extern void Assignable_writeBarrierStore(CPointer, Objptr, Objptr*, Objptr);
 extern Objptr Assignable_readBarrier(CPointer, Objptr, Objptr*);
 extern Objptr Assignable_decheckObjptr(CPointer, Objptr, Objptr);
 
@@ -108,6 +109,11 @@ Objptr ArrayP_cas(CPointer s, Objptr* a, Word64 i, Objptr x, Objptr y) {
 
 static inline void GC_writeBarrier(CPointer s, Objptr obj, CPointer dst, Objptr src) {
   Assignable_writeBarrier(s, obj, dst, src);
+}
+
+/* The write barrier, then the store of src into dst, as a release store. */
+static inline void GC_writeBarrierStore(CPointer s, Objptr obj, CPointer dst, Objptr src) {
+  Assignable_writeBarrierStore(s, obj, dst, src);
 }
 
 static inline Objptr GC_readBarrier(CPointer s, Objptr obj, CPointer field) {
