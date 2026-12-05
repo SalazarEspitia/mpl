@@ -429,7 +429,17 @@ void make_entangled(
       new_ptr = pinObjectInfo(s, ptr, unpinDepth, PIN_ANY, &headerChange, &pinChange);
       assert(pinType(getHeader(objptrToPointer(new_ptr, NULL))) == PIN_ANY);
     }
-    if (pinChange && addToRemSet)
+    /* The root gets an entangled entry when its pin type changes, and also
+     * when the walk leaves it pinned below its heap's depth: a root that is
+     * already PIN_ANY and whose unpin depth is lowered here may be pinned
+     * below its depth with no other entry naming it (the walk that pinned
+     * it first may have reached it as a child, which gets no entry).
+     * unpinDepth bounds the header's new unpin depth from above. The heap's
+     * depth may be read during a join, which only makes it shallower: a
+     * root skipped here stays at or above its depth until a later walk
+     * lowers it again, and that walk answers for it. */
+    if (addToRemSet
+        && (pinChange || unpinDepth < HM_HH_getDepth(HM_getLevelHead(chunk))))
     {
       struct HM_remembered remElem_ = {.object = new_ptr, .from = BOGUS_OBJPTR};
       HM_HH_rememberAtLevel(s, HM_getLevelHead(chunk), &(remElem_), true);
