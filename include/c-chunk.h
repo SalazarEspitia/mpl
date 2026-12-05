@@ -114,4 +114,12 @@ static inline Objptr GC_readBarrier(CPointer s, Objptr obj, CPointer field) {
   return Assignable_readBarrier(s, obj, field);
 }
 
+/* The read barrier's inlined fast path (ssa2-to-rssa.fun) loads the field with this, then
+ * tests the suspect bit in the header of the object that holds the field. The acquire keeps
+ * the header load after the field load, in the C compiler and in the processor: x86-64 a
+ * plain load, arm64 ldar (or ldapr). */
+static inline Objptr CPointer_loadObjptrAcquire(CPointer field) {
+  return __atomic_load_n((Objptr*)field, __ATOMIC_ACQUIRE);
+}
+
 #endif /* #ifndef _C_CHUNK_H_ */
