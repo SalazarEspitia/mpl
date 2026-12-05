@@ -455,7 +455,18 @@ void make_entangled(
   }
 
   if (mutable && !ES_contains(NULL, new_ptr)) {
-    HM_HierarchicalHeap lcaHeap = HM_HH_getHeapAtDepth(s, getThreadCurrent(s), unpinDepth);
+    /* List the object no deeper than its own heap. The walk can reach, through an
+     * immutable object, a mutable object in a shallower heap than unpinDepth. Listed at
+     * unpinDepth, its entry would be cleared (and its suspect bit with it) at the join of
+     * that depth, while forks between the object's depth and unpinDepth may still have
+     * readers that hold the object and would then read it without the barrier. At the
+     * object's own depth it is cleared only at the join of that depth. The pin stays at
+     * unpinDepth. Depth zero is the global heap. */
+    uint32_t listDepth = unpinDepth;
+    uint32_t objDepth = HM_getObjptrDepth(new_ptr);
+    if (objDepth > 0)
+      listDepth = min(listDepth, objDepth);
+    HM_HierarchicalHeap lcaHeap = HM_HH_getHeapAtDepth(s, getThreadCurrent(s), listDepth);
     ES_add(s, HM_HH_getSuspects(lcaHeap), new_ptr);
     assert(ES_contains(NULL, new_ptr));
   }
