@@ -375,8 +375,13 @@ inline void traverseAndCheck(
 #endif
 
 static inline objptr getRacyFwdPtr(pointer p) {
-  while (isFwdHeader(getHeader(p))) {
-    p = objptrToPointer(getFwdPtr(p), NULL);
+  GC_header header = getHeaderRelaxed(p);
+  while (isFwdHeader(header)) {
+    /* pairs with the CAS that installed the forwarding pointer, as in
+     * getRacyHeader */
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    p = objptrToPointer((objptr)header, NULL);
+    header = getHeaderRelaxed(p);
   }
   return pointerToObjptr(p, NULL);
 }
@@ -418,7 +423,9 @@ void make_entangled(
           {.fun = make_entangled, .env = rawArgs};
       // the unpinDepth of reachable maybe smaller.
       mea->unpinDepth = pinType(header) == PIN_NONE ? unpinDepth : min(unpinDepth, unpinDepthOfH(header));
-      foreachObjptrInObject(s, p_ptr, &trueObjptrPredicateClosure, &emanageClosure, FALSE);
+      /* acquire loads of the fields: a local collection may be tracing this
+       * object and storing copies into its fields (markAndAdd) */
+      foreachObjptrInImmutableObjectAcquire(s, p_ptr, &emanageClosure);
       new_ptr = pinObjectInfo(s, ptr, unpinDepth, PIN_ANY, &headerChange, &pinChange);
       assert(pinType(getHeader(objptrToPointer(new_ptr, NULL))) == PIN_ANY);
     }
@@ -442,7 +449,9 @@ void make_entangled(
     // Help LGC move along--because this reader might traverse this pointer
     // and it shouldn't see the forwarded one
     assert(hasFwdPtr(objptrToPointer(ptr, NULL)));
-    *opp = new_ptr;
+    /* release, as markAndAdd's stores into the same fields: another reader
+     * that loads new_ptr from here sees the copy */
+    __atomic_store_n(opp, new_ptr, __ATOMIC_RELEASE);
   }
 
   if (mutable && !ES_contains(NULL, new_ptr)) {
@@ -482,7 +491,7 @@ objptr manage_entangled(
   }
 
   uint32_t unpinDepth = lcaHeapDepth(reader, allocator);
-  GC_header header = getHeader(objptrToPointer (ptr, NULL));
+  GC_header header = getHeaderRelaxed(objptrToPointer (ptr, NULL));
 
 
   uint32_t current_ud = unpinDepthOfH(header);
