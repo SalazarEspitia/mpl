@@ -171,6 +171,10 @@ pointer CC_storeInConcListWithPurpose(GC_state s, CC_concList concList, void* p,
 // }
 
 void CC_popAsChunkList(CC_concList concList, HM_chunkList chunkList) {
+  /* A concurrent list doesn't track size or usedSize: start them at 0, so a
+   * caller that appends the result (HM_appendChunkList) adds 0 rather than
+   * whatever its uninitialised list held. */
+  HM_initChunkList(chunkList);
   pthread_mutex_lock(&concList->mutex);
   chunkList->firstChunk = concList->firstChunk;
   concList->firstChunk = NULL;
