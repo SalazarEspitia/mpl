@@ -96,13 +96,16 @@ uint32_t GC_getHeartbeatRelayerThreshold(GC_state s) {
   return (uint32_t)s->controls->heartbeatRelayerThreshold;
 }
 
-// SAM_NOTE: TODO: remove this and replace with blocks statistics
-size_t GC_getMaxChunkPoolOccupancy (void) {
-  return 0;
+uintmax_t GC_currentHeapSize(GC_state s) {
+  return (uintmax_t)queryBlocksInUse(s) * (uintmax_t)s->controls->blockSize;
 }
 
-size_t GC_getGlobalCumulativeStatisticsMaxHeapOccupancy (GC_state s) {
-  return s->globalCumulativeStatistics->maxHeapOccupancy;
+uintmax_t GC_maxHeapSize(GC_state s) {
+  return (uintmax_t)queryMaxBlocksInUse(s) * (uintmax_t)s->controls->blockSize;
+}
+
+uintmax_t GC_currentHeapMapped(GC_state s) {
+  return (uintmax_t)queryBlocksMapped(s) * (uintmax_t)s->controls->blockSize;
 }
 
 uintmax_t GC_getCumulativeStatisticsBytesAllocatedOfProc(GC_state s, uint32_t proc) {
@@ -134,16 +137,6 @@ uintmax_t GC_getCumulativeStatisticsBytesAllocated (GC_state s) {
   size_t retVal = 0;
   for (size_t i = 0; i < s->numberOfProcs; i++) {
     retVal += s->procStates[i].cumulativeStatistics->bytesAllocated;
-  }
-
-  return retVal;
-}
-
-uintmax_t GC_getCumulativeStatisticsBytesPromoted (GC_state s) {
-  /* sum over all procs */
-  uintmax_t retVal = 0;
-  for (uint32_t p = 0; p < s->numberOfProcs; p++) {
-    retVal += s->procStates[p].cumulativeStatistics->bytesPromoted;
   }
 
   return retVal;
@@ -442,6 +435,10 @@ void GC_getGCRusageOfProc (GC_state s, int32_t p, struct rusage* rusage) {
       rusagePlusMax(rusage,
                     &(s->procStates[proc].cumulativeStatistics->ru_gcHHLocal),
                     rusage);
+      /* and so are concurrent collections */
+      rusagePlusMax(rusage,
+                    &(s->procStates[proc].cumulativeStatistics->ru_gcCC),
+                    rusage);
     }
   } else {
     /* get processor gc rusage */
@@ -467,6 +464,9 @@ void GC_getGCRusageOfProc (GC_state s, int32_t p, struct rusage* rusage) {
 
     rusagePlusMax(rusage,
                   &(s->procStates[p].cumulativeStatistics->ru_gcHHLocal),
+                  rusage);
+    rusagePlusMax(rusage,
+                  &(s->procStates[p].cumulativeStatistics->ru_gcCC),
                   rusage);
   }
 }
