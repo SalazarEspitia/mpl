@@ -1185,8 +1185,9 @@ static bool isPinnedInFreedChunk(objptr op, struct ForwardHHObjptrArgs *args)
 {
   HM_chunk chunk = (HM_chunk)blockOf(objptrToPointer(op, NULL));
   /* STOPGAP: a suspect entry can still point into a freed chunk, via
-   * the parallel join clear (an LGC between ES_takeClearSet and
-   * committing the clear set). Once that is fixed, this should become:
+   * #261 (a CC frees a suspect object) or the parallel join clear (an
+   * LGC between ES_takeClearSet and committing the clear set). Once
+   * those are fixed, this should become:
    *   assert(CHUNK_MAGIC == chunk->magic);
    * This check doesn't make stale entries safe: the object's header was
    * already read in copySuspect; also, any reused block will pass the
@@ -1216,9 +1217,6 @@ void copySuspect(
   if (hasFwdPtr(p))
   {
     new_ptr = getFwdPtr(p);
-    /* the entry now points into the copy's chunk */
-    ES_countSuspect(new_ptr);
-    ES_uncountSuspect(op);
   }
   else if (!isPinned(op) || isPinnedInFreedChunk(op, args))
   {
@@ -1226,7 +1224,6 @@ void copySuspect(
      * in a chunk this collection frees ==> its garbage, so skip it. (Keeping
      * the entry would leave it pointing into a freed chunk.)
      */
-    ES_uncountSuspect(op);
     return;
   }
   uint32_t opDepth = args->toDepth;
