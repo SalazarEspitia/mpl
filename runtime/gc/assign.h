@@ -28,6 +28,18 @@ PRIVATE objptr Assignable_readBarrier(
 
 PRIVATE objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src);
 
+PRIVATE objptr Assignable_casObjptr(
+  GC_state s, objptr dst, objptr* field, objptr x, objptr y
+  );
+
 #endif  /* MLTON_GC_INTERNAL_BASIS */
+
+#if (defined (MLTON_GC_INTERNAL_FUNCS))
+
+/* The entangled-read window: see assign.c. */
+void Assignable_initEntangledReads(GC_state s);
+void Assignable_waitForEntangledReads(GC_state s);
+
+#endif  /* MLTON_GC_INTERNAL_FUNCS */
 
 #endif  /* ASSIGN_H */

@@ -1153,7 +1153,7 @@ fun outputWith {program as Machine.Program.T {chunks, frameInfos, main, ...},
                    | PrimApp {args, dst, prim} =>
                         let
                            (* A compare-and-swap of an objptr calls
-                            * Assignable_decheckObjptr, which needs the
+                            * Assignable_casObjptr, which needs the
                             * GC_state; see RefP_cas and ArrayP_cas in
                             * c-chunk.h.
                             *)
