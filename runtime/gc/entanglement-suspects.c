@@ -86,6 +86,20 @@ bool ES_contains(__attribute__((unused)) HM_chunkList es, objptr op)
   return is_suspect(op);
 }
 
+/* The write barrier's test before marking (assign.c). Another thread may set
+ * the bit at the same time (mark_suspect), so the load is atomic: a plain one
+ * is a data race in the C11 model. Relaxed is enough: if it reads the bit,
+ * the store of the field that follows (Assignable_writeBarrierStore's release
+ * store, or a compare-and-swap's swap after the barrier) makes it happen
+ * before a reader's acquire load that reads the field, and by coherence that
+ * reader's header load then sees the bit too. */
+bool ES_containsAtomic(objptr op)
+{
+  pointer p = objptrToPointer(op, NULL);
+  GC_header h = __atomic_load_n(getHeaderp(p), __ATOMIC_RELAXED);
+  return (1 == (h & GC_VALID_HEADER_MASK)) && suspicious_header(h);
+}
+
 bool ES_mark(__attribute__((unused)) GC_state s, objptr op) {
   return mark_suspect(op);
 }
