@@ -713,6 +713,7 @@ void GC_lateInit(GC_state s) {
 
   HH_EBR_init(s);
   HM_EBR_init(s);
+  Assignable_initEntangledReads(s);
 
   initLocalBlockAllocator(s, initGlobalBlockAllocator(s));
   s->blockUsageSampler = newBlockUsageSampler(s);
@@ -756,6 +757,7 @@ void GC_duplicate (GC_state d, GC_state s) {
   initFixedSizeAllocator(getUFAllocator(d), sizeof(struct HM_UnionFindNode), BLOCK_FOR_UF_ALLOCATOR);
   d->hhEBR = s->hhEBR;
   d->hmEBR = s->hmEBR;
+  d->entangledReads = s->entangledReads;
   d->nextChunkAllocSize = s->nextChunkAllocSize;
   d->lastHeartbeatBroadcast = s->lastHeartbeatBroadcast;
   d->lastMajorStatistics = newLastMajorStatistics();
