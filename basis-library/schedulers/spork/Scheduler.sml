@@ -250,7 +250,9 @@ struct
 
   (* A registered CC, handed from a task thread to its worker's scheduler
    * thread: the suspended thread, the heap to collect, and the task that
-   * the scheduler thread pushes to offer the suspended thread up for steal.
+   * the scheduler thread pushes to offer the suspended thread up for steal
+   * (NONE: don't offer it; the thread waits for this collection, see
+   * trySpawnGC).
    *
    * The task is allocated here, by the thread it belongs to (in the heap that
    * is about to be collected, where the collection keeps it alive, and
@@ -563,8 +565,17 @@ struct
         else
           let
             val heapId = ref (HH.getRoot thread)
+            (* In sequential code (a CC registered by the allocation clock,
+             * not at a par) the thread waits for the collection instead of
+             * being offered up for steal, as at procs 1: while it ran on
+             * another processor it could get ahead of the collector, and
+             * nothing would bound its heap if the collector fell behind. *)
+            val offer = atPar
             val gcTaskData =
-              SOME (interruptedThread, heapId, SOME (Continuation interruptedThread))
+              SOME ( interruptedThread
+                   , heapId
+                   , if offer then SOME (Continuation interruptedThread) else NONE
+                   )
             val cont_arr1 = ref NONE
             val cont_arr2 = ref NONE
             (* keeps the task data alive through the collection *)
@@ -1266,15 +1277,20 @@ struct
               (* The task thread was suspended either by a signal handler
                * (at an arbitrary GC_collect call) or by an eager spawn (at
                * the fork point of a par), and can be resumed by any worker:
-               * let someone else pick it up while we are busy collecting. *)
-            ; pushPreallocated cont
+               * let someone else pick it up while we are busy collecting.
+               * Unless the CC was registered in sequential code (cont = NONE,
+               * see trySpawnGC): then the thread waits here for the
+               * collection. *)
+            ; (case cont of NONE => () | SOME _ => pushPreallocated cont)
             ; traceSchedIdleLeave ()
             ; traceSchedWorkEnter ()
             ; IdleTimer.stop ()
             ; WorkTimer.start ()
             ; HH.collectThreadRoot (thread, !hh)
             (* ; print ("afterReturnToSched: done with GC\n") *)
-            ; case pop () of
+            ; case (case cont of
+                      NONE => SOME (Continuation thread)
+                    | SOME _ => pop ()) of
                 NONE =>
                   ( WorkTimer.stop ()
                   ; IdleTimer.start ()
