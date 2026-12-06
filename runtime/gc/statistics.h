@@ -52,6 +52,9 @@ struct GC_cumulativeStatistics {
 
   size_t maxStackFramesWalkedForHeartbeat;
   size_t maxStackSizeForHeartbeat;
+  /* Not a statistic: the bytes of stack the debug runtime has earned towards its next walk of the stack (see
+   * promoStackCheckDue in stack.c). Here because it is per processor, like the two above. */
+  size_t promoCheckBytesEarned;
 
   uintmax_t syncForOldGenArray;
   uintmax_t syncForNewGenArray;

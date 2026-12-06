@@ -397,6 +397,27 @@ void updatePromoStackOldestPromotableFrame(
 
 
 #if ASSERT
+/* The promotion stack says which frame is the oldest promotable one in constant time. The two functions below
+ * answer the same by walking the stack, to check it. The scheduler asks at every heartbeat, so a walk at every
+ * call makes a heartbeat cost time in proportion to the stack's depth; once a walk takes longer than the
+ * heartbeat period, a program with a deep stack gets almost nowhere (a recursion 100,000 frames deep, which takes
+ * 10 ms, didn't finish in 60 s at the default period of 500 microseconds).
+ *
+ * So the walks are budgeted. Each call earns PROMO_CHECK_BYTES_PER_CALL bytes of stack, and a walk is due when
+ * what has been earned covers the stack as it is now. A stack up to that size is checked at every call, as
+ * before. A deeper one is checked in proportion less often, so the walks cost at most that many bytes of stack
+ * per call on average, however deep the stack is. */
+#define PROMO_CHECK_BYTES_PER_CALL ((size_t)(32 * 1024))
+
+bool promoStackCheckDue (GC_state s, GC_stack stack) {
+  size_t size = (size_t)(getStackTop(s, stack) - getStackBottom(s, stack));
+  s->cumulativeStatistics->promoCheckBytesEarned += PROMO_CHECK_BYTES_PER_CALL;
+  if (s->cumulativeStatistics->promoCheckBytesEarned < size)
+    return FALSE;
+  s->cumulativeStatistics->promoCheckBytesEarned = 0;
+  return TRUE;
+}
+
 pointer findPromotableFrame (GC_state s, GC_stack stack) {
 
   pointer top = getStackTop(s, stack);

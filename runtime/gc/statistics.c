@@ -57,6 +57,7 @@ struct GC_cumulativeStatistics *newCumulativeStatistics(void) {
   cumulativeStatistics->maxHHLCHS = 0;
   cumulativeStatistics->maxPauseTime = 0;
   cumulativeStatistics->maxStackSize = 0;
+  cumulativeStatistics->promoCheckBytesEarned = 0;
   cumulativeStatistics->maxStackFramesWalkedForHeartbeat = 0;
   cumulativeStatistics->maxStackSizeForHeartbeat = 0;
   cumulativeStatistics->syncForOldGenArray = 0;

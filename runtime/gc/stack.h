@@ -111,6 +111,8 @@ static inline size_t sizeofStackShrinkReserved (GC_state s, GC_stack stack, bool
 #if ASSERT
 pointer findPromotableFrame (GC_state s, GC_stack stack);
 pointer findYoungestPromotableFrame (GC_state s, GC_stack stack);
+// whether to check the promotion stack's answer with the two walks above at this call
+bool promoStackCheckDue (GC_state s, GC_stack stack);
 #endif
 pointer getPromoStackOldestPromotableFrame (GC_state s, GC_stack stack);
 

@@ -396,8 +396,12 @@ Bool GC_HH_findNextPromotableFrame(
   GC_thread thread = threadObjptrToStruct(s, pointerToObjptr(threadp, NULL));
   GC_stack fromStack = (GC_stack)objptrToPointer(thread->stack, NULL);
   pointer pframe = getPromoStackOldestPromotableFrame(s, fromStack);
-  assert(pframe == findPromotableFrame(s, fromStack));
-  assert(!youngest || pframe == findYoungestPromotableFrame(s, fromStack));
+#if ASSERT
+  if (promoStackCheckDue(s, fromStack)) {
+    assert(pframe == findPromotableFrame(s, fromStack));
+    assert(!youngest || pframe == findYoungestPromotableFrame(s, fromStack));
+  }
+#endif
   leave(s);
   return NULL != pframe;
 }
@@ -440,7 +444,10 @@ Bool GC_HH_canForkThread(GC_state s, pointer threadp) {
   // pointer pframe = findPromotableFrame(s, fromStack);
   // pointer pframe = findYoungestPromotableFrame(s, fromStack);
   pointer pframe = getPromoStackOldestPromotableFrame(s, fromStack);
-  assert(pframe == findPromotableFrame(s, fromStack));
+#if ASSERT
+  if (promoStackCheckDue(s, fromStack))
+    assert(pframe == findPromotableFrame(s, fromStack));
+#endif
   leave(s);
   return NULL != pframe;
 }
@@ -495,10 +502,12 @@ objptr GC_HH_forkThread(
 
 #if ASSERT
   // walk the stack and check that the frame we got from the promo stack is
-  // correct
-  pointer checkframe = findPromotableFrame(s, fromStack);
-  assert(checkframe == pframe);
-  assert (!youngestOptimization || (findYoungestPromotableFrame(s, fromStack) == checkframe));
+  // correct (not at every call: see promoStackCheckDue)
+  if (promoStackCheckDue(s, fromStack)) {
+    pointer checkframe = findPromotableFrame(s, fromStack);
+    assert(checkframe == pframe);
+    assert (!youngestOptimization || (findYoungestPromotableFrame(s, fromStack) == checkframe));
+  }
 
   // if there is no frame to promote, check that the promo stack is indeed empty
   assert(pframe != NULL || fromStack->promoStackTop == fromStack->promoStackBot);
