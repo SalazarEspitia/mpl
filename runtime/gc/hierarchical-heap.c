@@ -886,11 +886,15 @@ void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
  *       all of it survives.
  *
  * This is a pure check, except for recording A in the leaf's concurrent pack
- * (which is where H_p comes from, if the leaf is then split off). */
+ * (which is where H_p comes from, if the leaf is then split off).
+ *
+ * honorLate: at a sequential allocation point, a leaf marked late (seqCCLate,
+ * see HM_HH_maybeRequestCC) is due as soon as A >= M and n < L, whatever S. */
 bool checkPolicyforRoot(
   GC_state s,
   GC_thread thread,
-  double thresholdRatio)
+  double thresholdRatio,
+  bool honorLate)
 {
   assert(NULL != thread->hierarchicalHeap);
   HM_HierarchicalHeap hh = thread->hierarchicalHeap;
@@ -907,6 +911,8 @@ bool checkPolicyforRoot(
 
   size_t bytesSurvived = HM_HH_getConcurrentPack(hh)->bytesSurvivedLastCollection;
 
+  bool late = honorLate && HM_HH_getConcurrentPack(hh)->seqCCLate;
+
   size_t chainLen = 0;
   for (HM_HierarchicalHeap cursor = hh->subHeapForCC;
        NULL != cursor;
@@ -915,6 +921,8 @@ bool checkPolicyforRoot(
     chainLen++;
     if (chainLen >= s->controls->hhConfig.maxCCChainLength)
       return FALSE;
+    if (late)
+      continue;
 
     /* The collector may be finishing this CC right now. When it does, it
      * records the survivors and then zeroes bytesAllocatedSinceLastCollection
@@ -929,6 +937,9 @@ bool checkPolicyforRoot(
       : __atomic_load_n(&(cp->bytesSurvivedLastCollection), __ATOMIC_ACQUIRE));
   }
 
+  if (late)
+    return TRUE;
+
   for (HM_HierarchicalHeap cursor = hh->subHeapCompletedCC;
        NULL != cursor;
        cursor = cursor->subHeapCompletedCC)
@@ -938,6 +949,23 @@ bool checkPolicyforRoot(
   }
 
   return (double)bytesAllocated >= thresholdRatio * (double)bytesSurvived;
+}
+
+/* What the CCs of this heap still in progress were handed: the sum of their
+ * heaps' sizes when they were registered. A CC zeroes its
+ * bytesAllocatedSinceLastCollection when it finishes (see
+ * CC_collectWithRoots), so a finished one counts 0. */
+static size_t bytesHandedToCCsInProgress(HM_HierarchicalHeap hh) {
+  size_t handed = 0;
+  for (HM_HierarchicalHeap cursor = hh->subHeapForCC;
+       NULL != cursor;
+       cursor = cursor->subHeapForCC)
+  {
+    handed += __atomic_load_n(
+      &(HM_HH_getConcurrentPack(cursor)->bytesAllocatedSinceLastCollection),
+      __ATOMIC_ACQUIRE);
+  }
+  return handed;
 }
 
 /* The allocation clock for concurrent collections. Called by GC_collect,
@@ -995,23 +1023,24 @@ void HM_HH_maybeRequestCC(GC_state s) {
     return;
   }
 
-  /* Note when the collector is behind: an earlier CC of this heap is still in
-   * progress, and the leaf is already due by its own size (see
-   * HM_HH_seqCCIsLate). The policy below counts the heap in progress as
-   * surviving in full, so it may not go off for a while yet. */
+  /* The collector is behind on this heap when the program has allocated, in
+   * the leaf, as much as the CCs still in progress were handed: from here on
+   * it would be allocating faster than they collect. Mark the leaf late
+   * (HM_HH_seqCCIsLate): it is then due at once (checkPolicyforRoot), instead
+   * of at r * (S + what was handed), and the scheduler makes the thread wait
+   * for its collection. So the heap is at most S, plus the CCs in progress,
+   * plus a leaf no larger than them (or M), whatever the scheduling. */
   if (NULL != hh->subHeapForCC) {
-    ConcurrentPackage cp = HM_HH_getConcurrentPack(hh);
-    double due = max(
-      (double)s->controls->hhConfig.minCCSize,
-      s->controls->hhConfig.ccSeqThresholdRatio
-        * (double)cp->bytesSurvivedLastCollection);
-    if ((double)HM_getChunkListSize(HM_HH_getChunkList(hh)) >= due)
-      cp->seqCCLate = true;
+    size_t handed = bytesHandedToCCsInProgress(hh);
+    size_t allocated = HM_getChunkListSize(HM_HH_getChunkList(hh));
+    if (handed > 0 &&
+        allocated >= max(s->controls->hhConfig.minCCSize, handed))
+      HM_HH_getConcurrentPack(hh)->seqCCLate = true;
   }
 
   /* CCs of the same heap can overlap, as at pars: checkPolicyforRoot bounds
    * the number in progress by maxCCChainLength. */
-  if (checkPolicyforRoot(s, thread, s->controls->hhConfig.ccSeqThresholdRatio)) {
+  if (checkPolicyforRoot(s, thread, s->controls->hhConfig.ccSeqThresholdRatio, TRUE)) {
     s->signalsInfo.gcSignalPending = TRUE;
     s->signalsInfo.signalIsPending = TRUE;
   }
@@ -1032,14 +1061,15 @@ void HM_HH_maybeRequestCC(GC_state s) {
  * to allocate. Then each collection is handed a larger heap than the one
  * before, and nothing bounds the heap until the program ends.
  *
- * The collector is behind when a CC of this heap was still in progress at a
- * moment when the leaf was already due by its own size (seqCCLate, set by
- * HM_HH_maybeRequestCC), or is still in progress now. The scheduler then
- * makes the thread wait for the collection it is about to register, as at
- * procs 1, instead of offering it up for steal. The leaf is empty when the
- * thread resumes, so the next collection is on time again, and the heap stays
- * bounded by the policy whatever the scheduling. When collections keep up,
- * nothing changes. */
+ * The collector is behind when the leaf has grown as large as what the CCs
+ * of this heap still in progress were handed (seqCCLate, set by
+ * HM_HH_maybeRequestCC). The scheduler then makes the thread wait for the
+ * collection it is about to register, as at procs 1, instead of offering it
+ * up for steal. The leaf is empty when the thread resumes, and the CC it
+ * waited for is finished, so at most one CC of this heap that the thread
+ * didn't wait for is ever in progress, and the heap stays near
+ * S + 2 * max(M, r * S) whatever the scheduling. When collections keep up
+ * (each finishes before the leaf has grown as large again), nothing changes. */
 Bool HM_HH_seqCCIsLate(GC_state s, pointer threadp) {
   enter(s);
 
@@ -1052,8 +1082,7 @@ Bool HM_HH_seqCCIsLate(GC_state s, pointer threadp) {
     assert(thread->hierarchicalHeap == hh);
   }
 
-  Bool late =
-    HM_HH_getConcurrentPack(hh)->seqCCLate || (NULL != hh->subHeapForCC);
+  Bool late = HM_HH_getConcurrentPack(hh)->seqCCLate;
 
   leave(s);
   return late;
@@ -1257,7 +1286,7 @@ Bool HM_HH_registerCont(
     ? s->controls->hhConfig.ccParThresholdRatio
     : s->controls->hhConfig.ccSeqThresholdRatio;
 
-  if (!checkPolicyforRoot(s, thread, thresholdRatio)) {
+  if (!checkPolicyforRoot(s, thread, thresholdRatio, !atPar)) {
     HM_HierarchicalHeap heap = thread->hierarchicalHeap;
     uint32_t depth = heap->depth;
     size_t lastSurvived = heap->concurrentPack.bytesSurvivedLastCollection;
