@@ -62,6 +62,12 @@ typedef struct ConcurrentPackage {
   size_t bytesAllocatedSinceLastCollection;
   size_t bytesSurvivedLastCollection;
 
+  /** Set on a leaf heap when it was due for a CC by its own size while an
+    * earlier CC of the same heap was still in progress: the collector is
+    * behind (see HM_HH_seqCCIsLate).
+    */
+  bool seqCCLate;
+
   /** To avoid races with other processor adding to the remset (writebarrier or
     * promotions).
     */

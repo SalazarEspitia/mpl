@@ -540,6 +540,7 @@ HM_HierarchicalHeap HM_HH_new(GC_state s, uint32_t depth)
   HM_HH_getConcurrentPack(hh)->ccstate = CC_UNREG;
   HM_HH_getConcurrentPack(hh)->bytesSurvivedLastCollection = 0;
   HM_HH_getConcurrentPack(hh)->bytesAllocatedSinceLastCollection = 0;
+  HM_HH_getConcurrentPack(hh)->seqCCLate = false;
 
   // hh->representative = NULL;
   hh->ufNode = uf;
@@ -994,12 +995,68 @@ void HM_HH_maybeRequestCC(GC_state s) {
     return;
   }
 
+  /* Note when the collector is behind: an earlier CC of this heap is still in
+   * progress, and the leaf is already due by its own size (see
+   * HM_HH_seqCCIsLate). The policy below counts the heap in progress as
+   * surviving in full, so it may not go off for a while yet. */
+  if (NULL != hh->subHeapForCC) {
+    ConcurrentPackage cp = HM_HH_getConcurrentPack(hh);
+    double due = max(
+      (double)s->controls->hhConfig.minCCSize,
+      s->controls->hhConfig.ccSeqThresholdRatio
+        * (double)cp->bytesSurvivedLastCollection);
+    if ((double)HM_getChunkListSize(HM_HH_getChunkList(hh)) >= due)
+      cp->seqCCLate = true;
+  }
+
   /* CCs of the same heap can overlap, as at pars: checkPolicyforRoot bounds
    * the number in progress by maxCCChainLength. */
   if (checkPolicyforRoot(s, thread, s->controls->hhConfig.ccSeqThresholdRatio)) {
     s->signalsInfo.gcSignalPending = TRUE;
     s->signalsInfo.signalIsPending = TRUE;
   }
+}
+
+/* Is the collector behind on the thread's leaf heap? Asked by the scheduler
+ * when the allocation clock has gone off in sequential code (the GC signal
+ * handler), just before it registers the CC.
+ *
+ * Normally the scheduler offers the suspended thread up for steal while its
+ * worker collects, so the program goes on allocating on another processor
+ * during the collection. That is fine as long as collections keep up with the
+ * program: each is registered when the leaf reaches max(M, r * S), finishes
+ * while the next leaf is still small, and the heap stays near that size. It
+ * stops being fine when a collection takes longer than the program needs to
+ * allocate that much again: when the collecting worker loses its CPU (more
+ * processors than free CPUs), or when a megabyte costs more to collect than
+ * to allocate. Then each collection is handed a larger heap than the one
+ * before, and nothing bounds the heap until the program ends.
+ *
+ * The collector is behind when a CC of this heap was still in progress at a
+ * moment when the leaf was already due by its own size (seqCCLate, set by
+ * HM_HH_maybeRequestCC), or is still in progress now. The scheduler then
+ * makes the thread wait for the collection it is about to register, as at
+ * procs 1, instead of offering it up for steal. The leaf is empty when the
+ * thread resumes, so the next collection is on time again, and the heap stays
+ * bounded by the policy whatever the scheduling. When collections keep up,
+ * nothing changes. */
+Bool HM_HH_seqCCIsLate(GC_state s, pointer threadp) {
+  enter(s);
+
+  GC_thread thread = threadObjptrToStruct(s, pointerToObjptr(threadp, NULL));
+  assert(thread == getThreadCurrent(s));
+  HM_HierarchicalHeap hh = thread->hierarchicalHeap;
+
+  if (NULL != hh->subHeapForCC) {
+    mergeCompletedCCs(s, hh);
+    assert(thread->hierarchicalHeap == hh);
+  }
+
+  Bool late =
+    HM_HH_getConcurrentPack(hh)->seqCCLate || (NULL != hh->subHeapForCC);
+
+  leave(s);
+  return late;
 }
 
 /*
