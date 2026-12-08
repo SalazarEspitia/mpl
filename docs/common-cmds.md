@@ -104,3 +104,5 @@ $ cd examples
 $ make fib.dbg
 $ gdb --args bin/fib.dbg @mpl procs 4 --
 ```
+TEST ONLY, not for merging: [a missing page](rts/mm/no-such-page.html),
+[a missing anchor](#no-such-section), and [a link without the base path](/rts/index.html).
