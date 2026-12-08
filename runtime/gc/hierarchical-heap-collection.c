@@ -1092,9 +1092,10 @@ objptr relocateObject(
     HM_chunk chunk = HM_getChunkOf(p);
     HM_unlinkChunkPreserveLevelHead(HM_HH_getChunkList(HM_getLevelHead(chunk)), chunk);
     HM_appendChunk(tgtChunkList, chunk);
-    /* Relaxed: an entangled reader may read it. */
+    /* Release: tgtHeap is new, and an entangled reader may reach its node
+     * only through this field. */
     __atomic_store_n(&(chunk->levelHead), HM_HH_getUFNode(tgtHeap),
-                     __ATOMIC_RELAXED);
+                     __ATOMIC_RELEASE);
 
     LOG(LM_HH_COLLECTION, LL_DEBUGMORE,
         "Moved single-object chunk %p of size %zu",
