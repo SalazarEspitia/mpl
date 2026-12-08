@@ -1983,18 +1983,11 @@ fun convert (program as S.Program.T {functions, globals, main, ...},
                                               case List.splitLast ss' of
                                                 (ss'', Bind stuff) => (ss'', stuff)
                                               | _ => Error.bug "SsaToRssa.translateStatementsTransfer: Select with read barrier: no final Bind statement"
-                                            (* optimistically perform the read first, as an acquire load:
-                                             * the header load below must not be done before it, by the C
-                                             * compiler or by the processor. A writer sets the object's
-                                             * suspect bit (mark_suspect's __sync_fetch_and_or, a full
-                                             * barrier, inside the write barrier's C call) before the
-                                             * compiled store of the field, so a reader that sees the new
-                                             * field then sees the bit and takes the read barrier. This
-                                             * relies on that order on the writer's side: inlining the write
-                                             * barrier, or moving the store before its call, would break it.
-                                             * With two plain loads, the header could be read first (GCC
-                                             * moves it there; arm64 may reorder the loads), and the reader
-                                             * could take the new pointer without the barrier. *)
+                                            (* optimistically perform the read first, as an acquire load, so the
+                                             * suspect-bit test below can't be done first. A writer sets the bit
+                                             * (in the write barrier's call) before it stores the field, so a reader
+                                             * that sees the new field sees the bit and takes the read barrier.
+                                             * Keep that order on the writer's side. *)
                                             val optVar = Var.newNoname ()
                                             val optVarOp = Operand.Var {var = optVar, ty = ty}
                                             val optRead = PrimApp {args = Vector.new1 (Operand.Address field),

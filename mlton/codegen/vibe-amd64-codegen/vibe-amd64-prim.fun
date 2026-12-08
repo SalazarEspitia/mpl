@@ -699,11 +699,7 @@ fun primApp ({access, emit = e}: t,
              | CPointer_equal => cmp (ptr, Cond.E, Cond.E)
              | CPointer_fromWord => move {dst = dst, src = a 0}
              | CPointer_loadObjptrAcquire =>
-                  (* The read barrier's fast path: an acquire load of the
-                   * field, which on x86-64 is a plain load (the processor
-                   * keeps loads in order), emitted here, before the header
-                   * load that follows it.
-                   *)
+                  (* An acquire load: on x86-64 a plain load (loads stay in order). *)
                   let
                      val d = target ()
                      val m =
