@@ -442,7 +442,9 @@ void make_entangled(
     // Help LGC move along--because this reader might traverse this pointer
     // and it shouldn't see the forwarded one
     assert(hasFwdPtr(objptrToPointer(ptr, NULL)));
-    *opp = new_ptr;
+    /* Relaxed: other readers load and write back this field too; both
+     * values are right. */
+    __atomic_store_n(opp, new_ptr, __ATOMIC_RELAXED);
   }
 
   if (mutable && !ES_contains(NULL, new_ptr)) {
