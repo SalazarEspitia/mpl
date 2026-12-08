@@ -98,12 +98,16 @@ size_t lengthOfCompletedCCChain(HM_HierarchicalHeap hh) {
   return count;
 }
 
+static inline void setDepth(HM_HierarchicalHeap hh, uint32_t depth) {
+  __atomic_store_n(&(hh->depth), depth, __ATOMIC_RELAXED);
+}
+
 void setCCChainDepth(HM_HierarchicalHeap hh, uint32_t newDepth) {
   for (HM_HierarchicalHeap cursor = hh->subHeapForCC;
        NULL != cursor;
        cursor = cursor->subHeapForCC)
   {
-    cursor->depth = newDepth;
+    setDepth(cursor, newDepth);
   }
 }
 
@@ -112,7 +116,7 @@ void setCompletedCCChainDepth(HM_HierarchicalHeap hh, uint32_t newDepth) {
        NULL != cursor;
        cursor = cursor->subHeapCompletedCC)
   {
-    cursor->depth = newDepth;
+    setDepth(cursor, newDepth);
   }
 }
 
@@ -133,8 +137,8 @@ void linkCCChains(
   size_t lenC2 = lengthOfCompletedCCChain(hh2);
 #endif
 
-  setCCChainDepth(hh2, hh1->depth);
-  setCompletedCCChainDepth(hh2, hh1->depth);
+  setCCChainDepth(hh2, HM_HH_getDepth(hh1));
+  setCompletedCCChainDepth(hh2, HM_HH_getDepth(hh1));
 
   if (NULL == hh1->subHeapForCC) {
     assert(NULL == hh1->subHeapCompletedCC);
@@ -382,7 +386,7 @@ void HM_HH_promoteChunks(
   {
     /* There is no heap immediately above the leaf, so we can leave the current
      * structure intact and just decrement the recorded depth. */
-    hh->depth--;
+    setDepth(hh, HM_HH_getDepth(hh) - 1);
     setCCChainDepth(hh, currentDepth-1);
     setCompletedCCChainDepth(hh, currentDepth-1);
   }
@@ -473,7 +477,7 @@ void HM_HH_promoteChunks(
       hh->subHeapCompletedCC = parent;
       parent->subHeapForCC = NULL;
 
-      hh->depth--;
+      setDepth(hh, HM_HH_getDepth(hh) - 1);
       /* in this case, hh becomes the primary, so we store suspects in hh instead.
       */
       ES_move(HM_HH_getSuspects(hh), HM_HH_getSuspects(parent));
@@ -559,9 +563,11 @@ HM_HierarchicalHeap HM_HH_new(GC_state s, uint32_t depth)
   return hh;
 }
 
+/* Relaxed: the CC and entangled readers read a heap's depth while its
+ * owner's join lowers it; a stale value is the older, larger one. */
 uint32_t HM_HH_getDepth(HM_HierarchicalHeap hh)
 {
-  return hh->depth;
+  return __atomic_load_n(&(hh->depth), __ATOMIC_RELAXED);
 }
 
 HM_HierarchicalHeap HM_HH_getHeapAtDepth(

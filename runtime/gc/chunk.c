@@ -660,11 +660,11 @@ void HM_assertChunkListInvariants(HM_chunkList chunkList) {
 #endif /* ASSERT */
 
 uint32_t HM_getObjptrDepth(objptr op) {
-  return HM_getLevelHead(HM_getChunkOf(objptrToPointer(op, NULL)))->depth;
+  return HM_HH_getDepth(HM_getLevelHead(HM_getChunkOf(objptrToPointer(op, NULL))));
 }
 
 uint32_t HM_getObjptrDepthPathCompress(objptr op) {
-  return HM_getLevelHeadPathCompress(HM_getChunkOf(objptrToPointer(op, NULL)))->depth;
+  return HM_HH_getDepth(HM_getLevelHeadPathCompress(HM_getChunkOf(objptrToPointer(op, NULL))));
 }
 
 bool listContainsChunk(HM_chunkList list, HM_chunk theChunk)
