@@ -865,9 +865,11 @@ void CC_collectWithRoots(
 #endif
     assert(T->tmpHeap == NULL);
     T->tmpHeap = lists.fromHead;
-    T->levelHead = HM_HH_getUFNode(targetHH);
-    assert(T->levelHead->representative == NULL);
-    assert(T->levelHead->payload == targetHH);
+    /* Relaxed: the mutator's barriers read it meanwhile. */
+    __atomic_store_n(&(T->levelHead), HM_HH_getUFNode(targetHH),
+                     __ATOMIC_RELAXED);
+    assert(HM_HH_getUFNode(targetHH)->representative == NULL);
+    assert(HM_HH_getUFNode(targetHH)->payload == targetHH);
   }
 
   // forward down pointers
@@ -1046,7 +1048,7 @@ void CC_collectWithRoots(
   HM_chunk chunk = HM_getChunkListFirstChunk(origList);
   while (chunk!=NULL) {
     HM_chunk tChunk = chunk->nextChunk;
-    chunk->levelHead = NULL;
+    __atomic_store_n(&(chunk->levelHead), NULL, __ATOMIC_RELAXED);
     chunk->tmpHeap  = NULL;
     if(HM_getChunkSize(chunk) > 2 * (HM_BLOCK_SIZE)) {
       HM_unlinkChunk(origList, chunk);

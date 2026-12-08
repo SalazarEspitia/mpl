@@ -508,9 +508,12 @@ pointer HM_storeInChunkList(GC_state s, HM_chunkList chunkList, void* p, size_t 
 
 HM_HierarchicalHeap HM_getLevelHead(HM_chunk chunk) {
   assert(chunk != NULL);
-  assert(chunk->levelHead != NULL);
   assert(chunk->magic == CHUNK_MAGIC);
-  HM_UnionFindNode cursor = chunk->levelHead;
+  /* Relaxed: other processors' path compression, CC and LGC store it;
+   * every value they store has the same root. */
+  HM_UnionFindNode cursor =
+    __atomic_load_n(&(chunk->levelHead), __ATOMIC_RELAXED);
+  assert(cursor != NULL);
   while (cursor->representative != NULL) {
     cursor = cursor->representative;
   }
@@ -523,10 +526,11 @@ HM_HierarchicalHeap HM_getLevelHead(HM_chunk chunk) {
  * another processor links the root meanwhile (linkInto). See #227. */
 HM_HierarchicalHeap HM_getLevelHeadPathCompress(HM_chunk chunk) {
   assert(chunk != NULL);
-  assert(chunk->levelHead != NULL);
   assert(chunk->magic == CHUNK_MAGIC);
 
-  HM_UnionFindNode start = chunk->levelHead;
+  HM_UnionFindNode start =
+    __atomic_load_n(&(chunk->levelHead), __ATOMIC_RELAXED);
+  assert(start != NULL);
   HM_UnionFindNode cursor = start;
   while (true) {
     HM_UnionFindNode parent =
@@ -548,8 +552,9 @@ HM_HierarchicalHeap HM_getLevelHeadPathCompress(HM_chunk chunk) {
     cursor = parent;
   }
 
+  /* Relaxed: a stale store leaves a node on the path to the same root. */
   if (cursor != start) {
-    chunk->levelHead = cursor;
+    __atomic_store_n(&(chunk->levelHead), cursor, __ATOMIC_RELAXED);
   }
 
   assert(NULL != cursor->payload);
