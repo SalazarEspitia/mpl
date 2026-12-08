@@ -547,7 +547,7 @@ void CC_collectAtRoot(GC_state s, pointer threadp, pointer hhp) {
 
   LOG(LM_CC_COLLECTION, LL_INFO,
     "finished at depth %u. before: %zu after: %zu (-%.01lf%%) live: %zu (%.01lf%% fragmented) objects: %zu",
-    heap->depth,
+    HM_HH_getDepth(heap),
     beforeSize,
     afterSize,
     100.0 * ((double)diff / (double)beforeSize),
