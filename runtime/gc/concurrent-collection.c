@@ -1039,8 +1039,12 @@ void CC_collectWithRoots(
   uint64_t bytesScanned =  HM_getChunkListUsedSize(repList)
                           + HM_getChunkListUsedSize(origList);
 
-  cp->bytesSurvivedLastCollection = bytesSaved;
-  cp->bytesAllocatedSinceLastCollection = 0;
+  /* Release on the second store: checkPolicyforRoot reads the survivors
+   * once it sees the zero. */
+  __atomic_store_n(&(cp->bytesSurvivedLastCollection), bytesSaved,
+                   __ATOMIC_RELAXED);
+  __atomic_store_n(&(cp->bytesAllocatedSinceLastCollection), 0,
+                   __ATOMIC_RELEASE);
 
   struct HM_chunkList _deleteList;
   HM_chunkList deleteList = &(_deleteList);
