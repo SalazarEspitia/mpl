@@ -86,6 +86,16 @@ bool ES_contains(__attribute__((unused)) HM_chunkList es, objptr op)
   return is_suspect(op);
 }
 
+/* The write barrier's test before marking. Atomic, since another thread may
+ * set the bit at the same time; relaxed is enough, as the field's store after
+ * the barrier is a release (or a compare-and-swap). */
+bool ES_containsAtomic(objptr op)
+{
+  pointer p = objptrToPointer(op, NULL);
+  GC_header h = __atomic_load_n(getHeaderp(p), __ATOMIC_RELAXED);
+  return (1 == (h & GC_VALID_HEADER_MASK)) && suspicious_header(h);
+}
+
 bool ES_mark(__attribute__((unused)) GC_state s, objptr op) {
   return mark_suspect(op);
 }
