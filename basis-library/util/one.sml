@@ -51,7 +51,11 @@ structure One:
                   (Primitive.MLton.Thread.atomicEnd ();
                    static)
         in
+           (* A CAS, not :=: on Arm a plain store could let f's
+            * accesses to static land after the release. *)
            DynamicWind.wind (fn () => f d,
-                             fn () => if claimed then staticIsInUse := 0w0 else ())
+                             fn () => if claimed
+                                         then ignore (cas (staticIsInUse, 0w1, 0w0))
+                                      else ())
         end
    end
