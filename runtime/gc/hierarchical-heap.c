@@ -467,7 +467,9 @@ void HM_HH_promoteChunks(
 
       hh->nextAncestor = nextAncestor;
       parent->nextAncestor = NULL;
-      HM_HH_getConcurrentPack(parent)->ccstate = CC_DONE;
+      /* Relaxed: an entangled barrier may read it (assign.c). */
+      __atomic_store_n(&(HM_HH_getConcurrentPack(parent)->ccstate), CC_DONE,
+                       __ATOMIC_RELAXED);
 
       hh->subHeapForCC = parent->subHeapForCC;
       hh->subHeapCompletedCC = parent;

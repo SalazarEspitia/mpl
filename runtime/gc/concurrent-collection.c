@@ -484,7 +484,10 @@ HM_HierarchicalHeap findHeap (GC_thread thread, uint32_t depth) {
 }
 
 bool readyforCollection(ConcurrentPackage cp) {
-  bool ready =  (cp != NULL && cp->ccstate == CC_REG);
+  /* Acquire, to pair with HM_HH_registerCont's CC_REG store: the asserts
+   * below read the fields it publishes. */
+  bool ready =  (cp != NULL &&
+    __atomic_load_n(&(cp->ccstate), __ATOMIC_ACQUIRE) == CC_REG);
   if (ready) {
     assert(cp->rootList!=NULL);
     assert(cp->snapLeft != BOGUS_OBJPTR);
