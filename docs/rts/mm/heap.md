@@ -5,6 +5,12 @@ parent: Memory Management
 ---
 
 # Hierarchical Heaps
+{: .no_toc }
+
+## Table of Contents
+{: .no_toc .text-delta }
+1. Table of Contents
+{:toc}
 
 One of the key data structures in the MPL runtime system is the
 **hierarchical heap**, which we often refer to simply as just a **heap**.
@@ -27,13 +33,24 @@ reclaimed.
 ## Depths
 
 Every heap has a **depth**: its distance from the root of the hierarchy, the
-same as the fork depth of the task that allocates in it. Depth 0 is the
+same as the fork depth of the task it was made for. Depth 0 is the
 **root heap**, which holds what the program allocates before the scheduler
 starts. The scheduler runs the main program at depth 1, and each promoted fork
 adds one: both the forking task and the new task continue at depth d + 1
-(see [Scheduling](../sched)). A [Local Garbage Collection](lgc.html) never
-reaches the root heap: it skips any pointer into it
-([`forwardHHObjptr`]({% src runtime/gc/hierarchical-heap-collection.c "if (!isObjptr(op) || isObjptrInRootHeap(s, op))" %})).
+(see [Scheduling](../sched)). The new task gets a heap at that depth at once
+(`forceLeftHeap`). The forking task keeps allocating in its current chunk,
+at depth d, until it needs a new one, and `HM_HH_extend` then makes its heap
+at depth d + 1. So a thread's leaf heap can be shallower than the thread's
+depth.
+
+Nothing collects the root heap. A
+[Local Garbage Collection](lgc.html) skips any pointer into it
+([`forwardHHObjptr`]({% src runtime/gc/hierarchical-heap-collection.c "if (!isObjptr(op) || isObjptrInRootHeap(s, op))" %})),
+and its scope never reaches depth 0. A
+[Concurrent Garbage Collection](cgc.html) does not run for a thread at
+depth 0
+([`CC_collectAtRoot`]({% src runtime/gc/concurrent-collection.c "if (!checkLocalScheduler(s) || thread->currentDepth<=0) {" %})
+returns at once there).
 
 ## A thread's path
 
@@ -47,7 +64,11 @@ It holds only the heaps that the thread has allocated in, so it can skip
 depths. The
 [comment on `nextAncestor`]({% src runtime/gc/hierarchical-heap.h "The next non-empty ancestor heap" %})
 calls this path copying: each thread has its own leaf-to-root path, and the
-paths are merged only at joins.
+paths are merged only at joins. A thread made by a steal starts with a path
+of one heap, holding the thread and its stack, made at depth 0 and moved at
+once to the depth of the fork
+([`GC_HH_moveNewThreadToDepth`]({% src runtime/gc/thread.c "void GC_HH_moveNewThreadToDepth(GC_state s, pointer threadp, uint64_t tidParent, uint32_t depth) {" %})).
+Its ancestors' heaps are reached only when it joins.
 
 A new heap is made by
 [`HM_HH_new`]({% src runtime/gc/hierarchical-heap.c "HM_HierarchicalHeap HM_HH_new(GC_state s, uint32_t depth)" %}),
@@ -71,9 +92,13 @@ The fields of `HM_HierarchicalHeap`, in order:
 * `subHeapForCC` and `subHeapCompletedCC`: chains of heaps at the same depth
   that were split off for a [Concurrent Garbage Collection](cgc.html), in
   progress and finished.
-* `rememberedSet`: entries for down-pointers into this heap, from objects in
-  shallower heaps, and for entangled objects (see
-  [Entanglement Detection and Management](../em)).
+* `rememberedSet`: entries for down-pointers to objects at this heap's
+  depth, from objects in shallower heaps or in other heaps at the same depth
+  (unless the target's heap is under a concurrent collection), and for
+  entangled objects (see
+  [Entanglement Detection and Management](../em)). The write barrier puts a
+  down-pointer in the heap at its target's depth on the current thread's
+  path.
 * `concurrentPack`: the state of a concurrent collection of this heap.
 * `entanglementSuspects`: the heap's list of entanglement suspects.
 * `nextAncestor`: the next heap up the thread's path.
@@ -90,21 +115,24 @@ which merges the child thread's path into the parent's with
 walks the two paths together, by depth. Two heaps at the same depth become
 one: the chunk lists, the remembered sets and the suspect lists are appended,
 and the CC chains are linked. The appends relink the ends of the lists,
-without walking them.
+without walking them; linking the CC chains walks one of them.
 
-The child's heap record is not freed. Instead, its union-find node is linked
+The child's heap record is not freed at once. Instead, its union-find node is linked
 under the parent's
 ([`linkInto`]({% src runtime/gc/hierarchical-heap.c "HM_HH_getUFNode(right)->representative = HM_HH_getUFNode(left);" %})),
 so the chunks that still point to it find the merged heap through a
 [Heap Query](heap-query.html). Each representative keeps its **dependants**
-(the nodes linked under it) in a tree, so that they can all be freed later by
+(the nodes linked under it) in a tree, so that they can all be retired later by
 [`HM_HH_freeAllDependants`]({% src runtime/gc/hierarchical-heap.c "void HM_HH_freeAllDependants(" %}),
-for example at the end of a [Local Garbage Collection](lgc.html).
+in the freeing step of a [Local Garbage Collection](lgc.html) or at the end
+of a [Concurrent Garbage Collection](cgc.html). A retired node is freed
+together with its heap record.
 
 Then, at every join,
 [`HM_HH_promoteChunks`]({% src runtime/gc/hierarchical-heap.c "void HM_HH_promoteChunks(" %})
-moves the leaf up by one level, since after the join the task continues at
-the depth it forked from. If the path has no heap at that depth, the leaf's
+moves the leaf up by one level if it is at the thread's current depth
+(otherwise there is nothing to do), since after the join the task continues
+at the depth it forked from. If the path has no heap at that depth, the leaf's
 depth is just decremented. Otherwise the leaf is merged into that heap, in the same way as
 above. When concurrent collections of the leaf are still in progress, the
 merge is put off: the parent heap goes into the leaf's chain of finished
@@ -112,9 +140,6 @@ collections, and is merged in when they have all finished.
 
 {: .note}
 > **Not yet checked against the code:**
-> * That nothing ever collects the root heap: only local collections were
->   checked, and no concurrent collection was seen to start at depth 0.
-> * Which pointers between two heaps at the same depth get a remembered-set
->   entry.
-> * That the dependants of a heap are always freed eventually (only some of
->   the callers of `HM_HH_freeAllDependants` were read).
+> * That the dependants of every heap are always freed eventually
+>   (`HM_HH_freeAllDependants` runs at the end of local and concurrent
+>   collections; whether every heap's dependants reach one was not checked).
