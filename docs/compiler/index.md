@@ -85,7 +85,7 @@ that keeps each stack's promotion stack up to date.
   not entanglement detection is on. The only Basis Library stores without
   it are `MLton.HM.refAssignNoBarrier` and `MLton.HM.arrayUpdateNoBarrier`
   ([`prim-mlton.sml`]({% src basis-library/primitive/prim-mlton.sml "val refAssignNoBarrier : 'a ref * 'a -> unit =" %})),
-  which only the scheduler and `MLton.Thread`'s signal handler use;
+  which only the scheduler and the handler loop in `MLton.Thread` use;
 * a read barrier at reads of pointers from mutable objects, when
   entanglement detection is on (see [Read Barrier](../rts/mm/read-barrier.html)).
 
