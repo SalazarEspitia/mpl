@@ -5,6 +5,12 @@ parent: Runtime System
 ---
 
 # Scheduling
+{: .no_toc }
+
+## Table of Contents
+{: .no_toc .text-delta }
+1. Table of Contents
+{:toc}
 
 MPL's scheduler, **spork**, combines work stealing with heartbeat-based
 parallelism management. A fork in the program does not create a parallel task
@@ -98,8 +104,9 @@ frame
 ([`GC_HH_findNextPromotableFrame`]({% src runtime/gc/thread.c "Bool GC_HH_findNextPromotableFrame(" %})),
 which looks at the bottom of the promotion stack
 ([`getPromoStackOldestPromotableFrame`]({% src runtime/gc/stack.c "pointer getPromoStackOldestPromotableFrame(" %})).
-An eager spawn passes `youngestOptimization = true`
-([`tryPromoteNow`]({% src basis-library/schedulers/spork/Scheduler.sml "fun __inline_always__ tryPromoteNow yo =" %})),
+An eager spawn passes `youngestOptimization = true` to
+[`tryPromoteNow`]({% src basis-library/schedulers/spork/Scheduler.sml "fun __inline_always__ tryPromoteNow yo =" %})
+([here]({% src basis-library/schedulers/spork/Scheduler.sml "tryPromoteNow {youngestOptimization = true});" %})),
 but this does not change the policy. A comment in the run-time system
 explains why: if a spork is entered while the processor has a spare token,
 no older frame can be promotable, since the token would have been spent on
@@ -118,7 +125,7 @@ To promote,
    thread and its result, a counter set to 2, and the tokens given away;
 1. calls the run-time system
    ([`GC_HH_forkThread`]({% src runtime/gc/thread.c "objptr GC_HH_forkThread(" %})),
-   which stores the joinpoint in the frame's data slot, so the frame is no
+   which stores the joinpoint in the frame's data slot, so that spork is no
    longer promotable, and makes a new thread whose stack holds a copy of the
    frame, with its return address changed to the spork's `spwn` code;
 1. pushes the new thread onto the processor's deque, and increments the
@@ -126,14 +133,19 @@ To promote,
 
 ## Joins
 
-When `body` returns, the compiled code checks the frame's data slot. If the
-spork was not promoted, it goes on to `seq`. Otherwise it calls
+When `body` returns or raises an exception, the compiled code checks the
+frame's data slot. If the spork was not promoted, it goes on to `seq` (or
+lets the exception through). Otherwise it calls
 [`syncEndAtomic`]({% src basis-library/schedulers/spork/Scheduler.sml "fun syncEndAtomic" %})
-with the joinpoint.
+with the joinpoint, and after an exception raises it again once the join is
+done.
 
 * **Fast join.** If the processor can still pop the new thread off the
   bottom of its own deque, nobody stole it. The thread is dropped: it was
-  never started, and it is garbage in the current heap. The run-time system
+  never started, and it is garbage in the current heap, where
+  `GC_HH_forkThread` allocated it
+  ([`newThread`]({% src runtime/gc/thread.c "GC_thread copied = newThread(s, newStackReserved);" %})).
+  After the pop nothing refers to it. The run-time system
   moves the leaf heap up a level and decrements the depth
   ([`GC_HH_joinIntoParentBeforeFastClone`]({% src runtime/gc/thread.c "void GC_HH_joinIntoParentBeforeFastClone(" %})),
   and the result of `body` goes to `unstolen`.
@@ -160,17 +172,21 @@ copies it into a fresh heap of its own
 places that heap at the depth of the fork
 ([`GC_HH_moveNewThreadToDepth`]({% src runtime/gc/thread.c "void GC_HH_moveNewThreadToDepth(GC_state s, pointer threadp" %})),
 and runs the thread one level deeper. The right side then starts a new heap
-at that deeper level
+at that deeper level at once
 ([`forceLeftHeap`]({% src basis-library/schedulers/spork/Scheduler.sml "val _ = HH.forceLeftHeap(myWorkerId(), thread)" %})).
-So each task allocates in heaps of its own, which are merged into its
-parent's at the join (see [Hierarchical Heaps](../mm/heap.html)).
+The forking side gets its new heap lazily, when `HM_HH_extend` next runs
+(when it next needs a chunk); until then it keeps allocating in its chunk
+one level up. So each task ends up allocating in heaps of its own, which
+are merged into its parent's at the join (see
+[Hierarchical Heaps](../mm/heap.html)).
 
 The deque's indices are depths: its bottom is the depth of the running
 thread. A [Local Garbage Collection](../mm/lgc.html) uses this to claim the
 depths it collects.
 
-The scheduler also keeps the task identities used to detect entanglement
-(see [Entanglement Detection and Management](../em)). A promotion gives the
+When entanglement detection is on (the default), the scheduler also keeps
+the task identities used to detect it (see
+[Entanglement Detection and Management](../em)). A promotion gives the
 two sides new identities, children of the parent's
 ([`GC_HH_decheckFork`]({% src runtime/gc/decheck.c "t1.internal.path = (tid.internal.path & ~(1 << h)) | (1 << (h+1));" %})),
 and each join turns them back into one.
@@ -186,5 +202,3 @@ does the collection.
 > * Where the compiled code checks the data slot to choose between `seq` and
 >   the sync path (the Spoin transfer was not followed into the code
 >   generator).
-> * That a dropped new thread is always garbage in the current heap (from a
->   comment in `syncEndAtomic`).
