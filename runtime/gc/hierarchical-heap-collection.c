@@ -1315,9 +1315,11 @@ void markAndAdd(
       {
         chunk->pinnedDuringCollection = TRUE;
 
-        if (chunk->levelHead != HM_HH_getUFNode(args->fromSpace[opDepth]))
+        /* Relaxed: entangled readers of its pinned objects read it. */
+        HM_UnionFindNode fromNode = HM_HH_getUFNode(args->fromSpace[opDepth]);
+        if (__atomic_load_n(&(chunk->levelHead), __ATOMIC_RELAXED) != fromNode)
         {
-          chunk->levelHead = HM_HH_getUFNode(args->fromSpace[opDepth]);
+          __atomic_store_n(&(chunk->levelHead), fromNode, __ATOMIC_RELAXED);
         }
         HM_unlinkChunkPreserveLevelHead(
             HM_HH_getChunkList(args->fromSpace[opDepth]),
@@ -1446,9 +1448,11 @@ void LGC_markAndScan(
   {
     chunk->pinnedDuringCollection = TRUE;
 
-    if (chunk->levelHead != HM_HH_getUFNode(args->fromSpace[opDepth]))
+    /* Relaxed: entangled readers of its pinned objects read it. */
+    HM_UnionFindNode fromNode = HM_HH_getUFNode(args->fromSpace[opDepth]);
+    if (__atomic_load_n(&(chunk->levelHead), __ATOMIC_RELAXED) != fromNode)
     {
-      chunk->levelHead = HM_HH_getUFNode(args->fromSpace[opDepth]);
+      __atomic_store_n(&(chunk->levelHead), fromNode, __ATOMIC_RELAXED);
     }
     HM_unlinkChunkPreserveLevelHead(
         HM_HH_getChunkList(args->fromSpace[opDepth]),
