@@ -5,13 +5,20 @@ parent: Memory Management
 ---
 
 # Call-Stacks
+{: .no_toc }
+
+## Table of Contents
+{: .no_toc .text-delta }
+1. Table of Contents
+{:toc}
 
 Each thread has a **call-stack**: a heap object that holds the frames of
 the functions the thread is running. MPL inherits its stacks from MLton,
 where a stack is an ordinary object in the heap, with its own
 [header](header.html) and a `STACK_TAG` [object type](obj-type-table.html).
-MPL adds one thing to every stack: a **promotion stack**, which lists the
-frames where a [spork](../sched) may be promoted.
+MPL adds a **promotion stack** to every stack, which lists the frames where
+a [spork](../sched) may be promoted, and keeps each stack in a
+[chunk](chunk.html) of its own.
 
 ## Layout
 
@@ -80,16 +87,20 @@ was above it
 
 To find a frame to promote, the run-time system reads the bottom entry
 ([`getPromoStackOldestPromotableFrame`]({% src runtime/gc/stack.c "pointer getPromoStackOldestPromotableFrame(" %})),
-skipping entries whose frames are no longer promotable; there should be at
-most one. After a promotion it moves the bottom up the same way
-([`updatePromoStackOldestPromotableFrame`]({% src runtime/gc/stack.c "void updatePromoStackOldestPromotableFrame(" %})).
-So finding the oldest promotable frame takes constant time, however deep the
-stack is.
+skipping entries whose frames are no longer promotable; it warns if it has
+to skip two or more. After a promotion it moves the bottom up the same way
+([`updatePromoStackOldestPromotableFrame`]({% src runtime/gc/stack.c "void updatePromoStackOldestPromotableFrame(" %})),
+and warns if it has to skip three or more. If only a few entries are ever
+skipped, finding the oldest promotable frame takes constant time, however
+deep the stack is.
 
 When a spork is promoted, the new thread's stack starts with a copy of just
 the promoted frame
-([`copyStackFrameToNewStack`]({% src runtime/gc/stack.c "void copyStackFrameToNewStack (" %})),
-with its return address changed to the spork's `spwn` code.
+([`copyStackFrameToNewStack`]({% src runtime/gc/stack.c "void copyStackFrameToNewStack (" %})).
+`GC_HH_forkThread` then changes the copy's return address to the spork's
+`spwn` code, and resets the copy's data slots for the sporks listed before
+it in the frame
+([`GC_HH_forkThread`]({% src runtime/gc/thread.c "GC_returnAddress spwn_ret = fi->sporkInfo->spwns[spork_idx];" %})).
 
 ## Growing
 
@@ -105,7 +116,10 @@ The new size is `stack-current-grow-ratio` (2.0 by default) times the old,
 or the minimum needed if that is larger. If the stack's chunk is big
 enough, the stack grows in place, and the promotion stack is moved up to
 its new place after the frames. Otherwise a new chunk is allocated, in the
-heap at the same depth, and the stack is copied there.
+heap at the same depth, and the stack is copied there. The old chunk is
+left in its heap's chunk list, not freed at once
+([`growStackCurrent`]({% src runtime/gc/garbage-collection.c "// HM_unlinkChunk(HM_HH_getChunkList(hh), chunk);" %})
+has the code to free it commented out); a later collection frees it.
 
 Stacks are not shrunk: the code to shrink them during a
 [Local Garbage Collection](lgc.html) is turned off, because it assumes the
@@ -115,15 +129,15 @@ options for shrinking, inherited from MLton, are still accepted.
 ## Other uses
 
 A [Concurrent Garbage Collection](cgc.html) takes a copy of the thread's
-stack as part of its snapshot, since the thread goes on changing its own
-stack while the collection runs.
+stack as part of its snapshot
+([`copyStackOfThread`]({% src runtime/gc/hierarchical-heap.c "objptr snapstack = copyStackOfThread(s, thread);" %})).
 
 {: .note}
 > **Not yet checked against the code:**
 > * That the push happens at every call from inside a `body`: the C code
->   generator pushes at calls whose return block has `sporkInfo`, and the
->   other code generators were not read.
-> * That at most one entry is ever skipped when reading the bottom (the code
->   warns at two, and stops only in builds with assertions).
-> * What becomes of the old chunk when a stack is copied to a new one.
+>   generator pushes at calls (C calls included) whose return frame has
+>   `sporkInfo`, and the vibe code generators push and pop too, but that
+>   this covers every such call was not checked.
+> * That only a few entries are ever skipped when reading the bottom (the
+>   code warns, and stops only in builds with assertions).
 > * The meaning of each frame kind beyond its name.
