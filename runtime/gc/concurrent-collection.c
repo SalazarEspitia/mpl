@@ -865,9 +865,11 @@ void CC_collectWithRoots(
 #endif
     assert(T->tmpHeap == NULL);
     T->tmpHeap = lists.fromHead;
-    T->levelHead = HM_HH_getUFNode(targetHH);
-    assert(T->levelHead->representative == NULL);
-    assert(T->levelHead->payload == targetHH);
+    /* Relaxed: the mutator's barriers read it meanwhile. */
+    __atomic_store_n(&(T->levelHead), HM_HH_getUFNode(targetHH),
+                     __ATOMIC_RELAXED);
+    assert(HM_HH_getUFNode(targetHH)->representative == NULL);
+    assert(HM_HH_getUFNode(targetHH)->payload == targetHH);
   }
 
   // forward down pointers

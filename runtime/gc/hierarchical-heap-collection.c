@@ -795,7 +795,8 @@ void HM_HHC_collectLocal(GC_state s, uint32_t desiredScope)
          chunkCursor != NULL;
          chunkCursor = chunkCursor->nextChunk)
     {
-      assert(chunkCursor->levelHead == HM_HH_getUFNode(fromSpaceLevel));
+      assert(__atomic_load_n(&(chunkCursor->levelHead), __ATOMIC_RELAXED)
+             == HM_HH_getUFNode(fromSpaceLevel));
       assert(chunkCursor->pinnedDuringCollection);
       chunkCursor->pinnedDuringCollection = FALSE;
       chunkCursor->retireChunk = FALSE;
@@ -1180,7 +1181,7 @@ static bool isPinnedInFreedChunk(objptr op, struct ForwardHHObjptrArgs *args)
   if (CHUNK_MAGIC != chunk->magic)
     return FALSE;
   if (chunk->pinnedDuringCollection
-      || NULL == chunk->levelHead)
+      || NULL == __atomic_load_n(&(chunk->levelHead), __ATOMIC_RELAXED))
     return FALSE;
   HM_HierarchicalHeap hh = HM_getLevelHead(chunk);
   uint32_t depth = HM_HH_getDepth(hh);
@@ -1315,9 +1316,11 @@ void markAndAdd(
       {
         chunk->pinnedDuringCollection = TRUE;
 
-        if (chunk->levelHead != HM_HH_getUFNode(args->fromSpace[opDepth]))
+        /* Relaxed: entangled readers of its pinned objects read it. */
+        HM_UnionFindNode fromNode = HM_HH_getUFNode(args->fromSpace[opDepth]);
+        if (__atomic_load_n(&(chunk->levelHead), __ATOMIC_RELAXED) != fromNode)
         {
-          chunk->levelHead = HM_HH_getUFNode(args->fromSpace[opDepth]);
+          __atomic_store_n(&(chunk->levelHead), fromNode, __ATOMIC_RELAXED);
         }
         HM_unlinkChunkPreserveLevelHead(
             HM_HH_getChunkList(args->fromSpace[opDepth]),
@@ -1446,9 +1449,11 @@ void LGC_markAndScan(
   {
     chunk->pinnedDuringCollection = TRUE;
 
-    if (chunk->levelHead != HM_HH_getUFNode(args->fromSpace[opDepth]))
+    /* Relaxed: entangled readers of its pinned objects read it. */
+    HM_UnionFindNode fromNode = HM_HH_getUFNode(args->fromSpace[opDepth]);
+    if (__atomic_load_n(&(chunk->levelHead), __ATOMIC_RELAXED) != fromNode)
     {
-      chunk->levelHead = HM_HH_getUFNode(args->fromSpace[opDepth]);
+      __atomic_store_n(&(chunk->levelHead), fromNode, __ATOMIC_RELAXED);
     }
     HM_unlinkChunkPreserveLevelHead(
         HM_HH_getChunkList(args->fromSpace[opDepth]),
