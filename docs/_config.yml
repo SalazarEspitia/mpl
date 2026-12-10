@@ -52,6 +52,9 @@ callouts:
   todo:
     title: TODO
     color: red
+  review:
+    title: Under review
+    color: yellow
 aux_links:
   MaPLe on GitHub:
     - https://github.com/MPLLang/mpl
