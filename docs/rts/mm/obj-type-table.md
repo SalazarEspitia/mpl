@@ -24,12 +24,12 @@ This page describes the code as of commit `10112587c`.
 ## Entries
 
 Each entry is a
-[`GC_objectType`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/object.h#L143-L149),
+[`GC_objectType`]({% src runtime/gc/object.h "typedef const" "} *GC_objectType;" %}),
 defined in `runtime/gc/object.h`. Its fields, in order, are all `const`:
 
 * `tag` (`GC_objectTypeTag`): the kind of object, one of `NORMAL_TAG`,
   `SEQUENCE_TAG`, `STACK_TAG` and `WEAK_TAG`
-  ([`GC_objectTypeTag`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/object.h#L19-L26)).
+  ([`GC_objectTypeTag`]({% src runtime/gc/object.h "typedef enum" "} GC_objectTypeTag;" %})).
   A comment asks to keep it first, at offset zero, because it is used most
   often.
 * `hasIdentity` (`bool`): whether the object has mutable fields, in which case
@@ -52,16 +52,16 @@ The last two fields are read according to the tag
   support weak objects; see the note on [Heap Objects](object.html).)
 
 For example,
-[`objectSize`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/object.c#L142-L174)
+[`objectSize`]({% src runtime/gc/object.c "size_t objectSize(GC_state" "^}" %})
 computes the payload size of a normal object as `bytesNonObjptrs` plus
 `numObjptrs` times the size of an object pointer.
 
 ## From header to entry
 
 Bits 1-19 of a header hold the object type index
-([`TYPE_INDEX_MASK`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/object.h#L68-L71)),
+([`TYPE_INDEX_MASK`]({% src runtime/gc/object.h "#define GC_VALID_HEADER_MASK" "#define TYPE_INDEX_SHIFT   1" %})),
 so a program can have up to 2<sup>19</sup> object types.
-[`splitHeader`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/object.c#L60-L101)
+[`splitHeader`]({% src runtime/gc/object.c "void splitHeader(GC_state" "^}" %})
 looks up an entry like this:
 
 ```c
@@ -73,27 +73,27 @@ GC_objectType objectType =
 ```
 
 In the other direction,
-[`buildHeaderFromTypeIndex`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/object.c#L55-L58)
+[`buildHeaderFromTypeIndex`]({% src runtime/gc/object.c "GC_header buildHeaderFromTypeIndex" "}" %})
 makes a header from an index: the index shifted left by one, with bit 0 set.
 The compiler builds header constants the same way
 ([`Runtime.typeIndexToHeader`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/backend/runtime.fun#L137-L147),
 used by
-[`ObjptrTycon.toHeader`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/backend/objptr-tycon.fun#L43-L44)).
+[`ObjptrTycon.toHeader`]({% src mlton/backend/objptr-tycon.fun "fun toHeader" "WordX.fromWord (Runtime.typeIndexToHeader (index opt), WordSize.objptrHeader ())" %})).
 The other header bits are described on the [Object Headers](header.html)
 page.
 
 The table and its length are the `GC_state` fields
-[`objectTypes` and `objectTypesLength`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/gc_state.h#L72-L73).
+[`objectTypes` and `objectTypesLength`]({% src runtime/gc/gc_state.h "GC_objectType" "uint32_t objectTypesLength; /* Cardinality of objectTypes array. */" %}).
 At startup, the `Initialize` macro in `include/common-main.h` sets them from
 the program's
-[`objectTypes` array](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/include/common-main.h#L34-L35).
+[`objectTypes` array]({% src include/common-main.h "s->objectTypes =" "s->objectTypesLength = cardof(objectTypes);                     \" %}).
 
 ## Fixed entries
 
 The first eleven indices are fixed in every program: they are constants in
 [`object.h`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/object.h#L150-L163),
 and the compiler puts the matching types first, in the same order
-([`ObjectType.basic`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/backend/rep-type.fun#L644-L671)).
+([`ObjectType.basic`]({% src mlton/backend/rep-type.fun "val basic = fn" "end" %})).
 The layouts of entries 1 (thread) and 2 (weak gone) depend on the target, and
 the thread entry's also on `-detect-entanglement`.
 
@@ -113,9 +113,9 @@ the thread entry's also on `-detect-entanglement`.
 
 The run-time system uses these indices for the objects it makes itself,
 through macros such as `GC_STACK_HEADER` and `GC_THREAD_HEADER`
-([`object.h`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/object.h#L169-L179)).
+([`object.h`]({% src runtime/gc/object.h "#define GC_STACK_HEADER" "#define GC_FILL8_NORMAL_HEADER buildHeaderFromTypeIndex (FILL8_NORMAL_TYPE_INDEX)" %})).
 The two fill types are used by
-[`fillGap`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/gap.c#L9-L47),
+[`fillGap`]({% src runtime/gc/gap.c "/* SAM_NOTE:" "^}" %}),
 which fills a gap in memory with dummy objects. A comment there says it hasn't
 been tested much, and nothing calls it.
 
@@ -129,12 +129,12 @@ RSSA:
    ([`packed-representation.fun`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/backend/packed-representation.fun#L2723-L2738)).
 1. `Ssa2ToRssa` puts the fixed types first, followed by these, and numbers
    each type by its position
-   ([`ssa2-to-rssa.fun`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/backend/ssa2-to-rssa.fun#L766-L769)).
+   ([`ssa2-to-rssa.fun`]({% src mlton/backend/ssa2-to-rssa.fun "val objectTypes = Vector.concat" "(objectTypes, fn (i, (opt, _)) => ObjptrTycon.setIndex (opt, i))" %})).
    For `Array_alloc {raw = true}`, it also makes a sequence type with every
    pointer replaced by plain bits
-   ([`allocRawOpt`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/backend/ssa2-to-rssa.fun#L773-L801)),
+   ([`allocRawOpt`]({% src mlton/backend/ssa2-to-rssa.fun "val newObjectTypes" "^end" %})),
    and adds these types
-   [at the end](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/backend/ssa2-to-rssa.fun#L2131).
+   [at the end]({% src mlton/backend/ssa2-to-rssa.fun "objectTypes = Vector.concat [objectTypes," %}).
 
 The table then travels with the program to the code generator.
 [`ObjectType.toRuntime`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/backend/rep-type.fun#L673-L714)
@@ -147,14 +147,14 @@ Every code generator writes the table through the C code generator's
 ([`c-codegen.fun`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/codegen/c-codegen/c-codegen.fun#L1962-L1968));
 the native and LLVM code generators call it too.
 There,
-[`declareObjectTypes`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/codegen/c-codegen/c-codegen.fun#L729-L786)
+[`declareObjectTypes`]({% src mlton/codegen/c-codegen/c-codegen.fun "fun declareObjectTypes" "end)" %})
 prints the table as a static C array, one entry per line, with its index in a
 comment
-([`declareArray`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/codegen/c-codegen/c-codegen.fun#L663-L685)).
+([`declareArray`]({% src mlton/codegen/c-codegen/c-codegen.fun "fun declareArray" '; print "};\n")' %})).
 
 Compiling a program with `-keep g` keeps the generated files, the table among
 them
-([`main.fun`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/mlton/main/main.fun#L545-L551)).
+([`main.fun`]({% src mlton/main/main.fun '(Normal, "keep",' '| "g" => keepGenerated := true' %})).
 The lines below were not copied from such a file. They are some of the fixed
 entries as `declareObjectTypes` prints them, worked out from the code above;
 `N` stands for the number of entries, and `...` for the lines left out.

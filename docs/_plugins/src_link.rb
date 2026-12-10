@@ -1,6 +1,8 @@
 # {% src FILE "TEXT" %} links to the one line of FILE holding TEXT, at the
 # commit being built; {% src FILE "TEXT" "END" %} links from there to the
-# next line holding END. Anything else fails the build. See docs/README.md.
+# next line holding END ("^END": the next line that starts with END at the
+# first line's indentation, such as "^}" for the end of a C function).
+# Anything else fails the build. See docs/README.md.
 
 module MPLDocs
   module SrcLink
@@ -72,7 +74,12 @@ module MPLDocs
         from = hits[0]
         to = from
         if last
-          to = (from...lines.length).find { |i| lines[i].include?(last) }
+          to = if last.start_with?("^") && last.length > 1
+                 indent = lines[from][/\A\s*/]
+                 (from...lines.length).find { |i| lines[i].start_with?(indent + last[1..]) }
+               else
+                 (from...lines.length).find { |i| lines[i].include?(last) }
+               end
           raise ArgumentError, "src: #{@path}: #{last.inspect} is on no line from line #{from + 1} on" unless to
         end
         anchor = to == from ? "#L#{from + 1}" : "#L#{from + 1}-L#{to + 1}"
