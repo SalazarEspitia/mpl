@@ -4,6 +4,10 @@ title: Home
 nav_order: 1
 ---
 
+{: .note }
+This is a preview of the open docs pull requests, merged together. See
+[About this preview]({% link preview.md %}).
+
 # MaPLe
 
 MaPLe (MPL) is a functional language for provably efficient and safe multicore
