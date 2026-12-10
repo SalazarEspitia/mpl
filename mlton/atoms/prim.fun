@@ -55,6 +55,7 @@ datatype 'a t =
  | CPointer_getObjptr (* to rssa *)
  | CPointer_getReal of RealSize.t (* to rssa *)
  | CPointer_getWord of WordSize.t (* to rssa *)
+ | CPointer_loadObjptrAcquire (* codegen *)
  | CPointer_lt (* codegen *)
  | CPointer_setCPointer (* to rssa *)
  | CPointer_setObjptr (* to rssa *)
@@ -251,6 +252,7 @@ fun toString (n: 'a t): string =
        | CPointer_getObjptr => "CPointer_getObjptr"
        | CPointer_getReal s => cpointerGet ("Real", RealSize.toString s)
        | CPointer_getWord s => cpointerGet ("Word", WordSize.toString s)
+       | CPointer_loadObjptrAcquire => "CPointer_loadObjptrAcquire"
        | CPointer_lt => "CPointer_lt"
        | CPointer_setCPointer => "CPointer_setCPointer"
        | CPointer_setObjptr => "CPointer_setObjptr"
@@ -419,6 +421,7 @@ val equals: 'a t * 'a t -> bool =
     | (CPointer_getObjptr, CPointer_getObjptr) => true
     | (CPointer_getReal s, CPointer_getReal s') => RealSize.equals (s, s')
     | (CPointer_getWord s, CPointer_getWord s') => WordSize.equals (s, s')
+    | (CPointer_loadObjptrAcquire, CPointer_loadObjptrAcquire) => true
     | (CPointer_lt, CPointer_lt) => true
     | (CPointer_setCPointer, CPointer_setCPointer) => true
     | (CPointer_setObjptr, CPointer_setObjptr) => true
@@ -604,6 +607,7 @@ val map: 'a t * ('a -> 'b) -> 'b t =
     | CPointer_getObjptr => CPointer_getObjptr
     | CPointer_getReal z => CPointer_getReal z
     | CPointer_getWord z => CPointer_getWord z
+    | CPointer_loadObjptrAcquire => CPointer_loadObjptrAcquire
     | CPointer_lt => CPointer_lt
     | CPointer_setCPointer => CPointer_setCPointer
     | CPointer_setObjptr => CPointer_setObjptr
@@ -820,6 +824,7 @@ val kind: 'a t -> Kind.t =
        | CPointer_getObjptr => DependsOnState
        | CPointer_getReal _ => DependsOnState
        | CPointer_getWord _ => DependsOnState
+       | CPointer_loadObjptrAcquire => DependsOnState
        | CPointer_lt => Functional
        | CPointer_setCPointer => SideEffect
        | CPointer_setObjptr => SideEffect
@@ -1033,6 +1038,7 @@ in
        CPointer_fromWord,
        CPointer_getCPointer,
        CPointer_getObjptr,
+       CPointer_loadObjptrAcquire,
        CPointer_lt,
        CPointer_setCPointer,
        CPointer_setObjptr,
@@ -1370,6 +1376,8 @@ fun 'a checkApp (prim: 'a t,
             noTargs (fn () => (twoArgs (cpointer, cptrdiff), cpointer))
        | CPointer_getObjptr =>
             oneTarg (fn t => (twoArgs (cpointer, cptrdiff), t))
+       | CPointer_loadObjptrAcquire =>
+            oneTarg (fn t => (oneArg cpointer, t))
        | CPointer_getReal s =>
             noTargs (fn () => (twoArgs (cpointer, cptrdiff), real s))
        | CPointer_getWord s =>
@@ -1572,6 +1580,7 @@ fun ('a, 'b) extractTargs (prim: 'b t,
        | Array_uninitIsNop => one (deArray (arg 0))
        | Array_update _ => one (deArray (arg 0))
        | CPointer_getObjptr => one result
+       | CPointer_loadObjptrAcquire => one result
        | CPointer_setObjptr => one (arg 2)
        | Exn_extra => one result
        | Exn_setExtendExtra => one (#2 (deArrow (arg 0)))
