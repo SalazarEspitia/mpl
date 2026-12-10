@@ -1,0 +1,16 @@
+body { font: 15px/1.5 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; margin: 1.5rem auto; max-width: 70rem; padding: 0 1rem; color: #24292f; background: #fff; }
+a { color: #0969da; text-decoration: none; } a:hover { text-decoration: underline; }
+code, pre { font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+nav { margin-bottom: .5rem; } .stamp { color: #57606a; font-size: 13px; }
+pre.src { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: .5rem 0; overflow-x: auto; }
+pre.src .ln { display: inline-block; width: 4.5em; padding-right: 1em; text-align: right; color: #8c959f; user-select: none; }
+pre.src .ln a { color: inherit; }
+pre.src :target { background: #fff8c5; }
+a.def { color: #8250df; font-weight: 600; } a.use { color: #0550ae; } span.use { color: #57606a; }
+ul.defs li { margin: .25rem 0; } .uses { color: #57606a; font-size: 13px; }
+li:target { background: #fff8c5; }
+@media (prefers-color-scheme: dark) {
+  body { color: #e6edf3; background: #0d1117; } a { color: #4493f8; } .stamp, .uses, span.use { color: #9198a1; }
+  pre.src { background: #161b22; border-color: #30363d; } pre.src .ln { color: #6e7681; }
+  a.def { color: #d2a8ff; } a.use { color: #79c0ff; } pre.src :target, li:target { background: #3b2e00; }
+}
