@@ -547,7 +547,7 @@ void CC_collectAtRoot(GC_state s, pointer threadp, pointer hhp) {
 
   LOG(LM_CC_COLLECTION, LL_INFO,
     "finished at depth %u. before: %zu after: %zu (-%.01lf%%) live: %zu (%.01lf%% fragmented) objects: %zu",
-    heap->depth,
+    HM_HH_getDepth(heap),
     beforeSize,
     afterSize,
     100.0 * ((double)diff / (double)beforeSize),
@@ -865,9 +865,11 @@ void CC_collectWithRoots(
 #endif
     assert(T->tmpHeap == NULL);
     T->tmpHeap = lists.fromHead;
-    T->levelHead = HM_HH_getUFNode(targetHH);
-    assert(T->levelHead->representative == NULL);
-    assert(T->levelHead->payload == targetHH);
+    /* Relaxed: the mutator's barriers read it meanwhile. */
+    __atomic_store_n(&(T->levelHead), HM_HH_getUFNode(targetHH),
+                     __ATOMIC_RELAXED);
+    assert(HM_HH_getUFNode(targetHH)->representative == NULL);
+    assert(HM_HH_getUFNode(targetHH)->payload == targetHH);
   }
 
   // forward down pointers
