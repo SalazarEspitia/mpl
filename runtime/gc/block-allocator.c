@@ -28,6 +28,24 @@ static inline size_t SUPERBLOCK_SIZE(GC_state s) {
   return (1 << s->controls->superblockThreshold);
 }
 
+/* A processor's allocator counters (numBlocksMapped, numBlocksAllocated,
+ * numBlocksFreed) have one writer, their owner (and, at startup, the main
+ * thread, before the processor starts), but queryBlocksInUse and
+ * queryBlocksMapped read them from any processor. So the owner updates them
+ * with atomic stores, not plain ones: relaxed, except the frees, which are
+ * stored with release order to pair with queryBlocksInUse's acquire loads
+ * (a reader that sees a free also sees the earlier allocations). The
+ * relaxed stores are plain stores on x86-64 and arm64; the release store is
+ * a plain store on x86-64 and an STLR on arm64. The owner's own read of the
+ * old value needs no atomic. */
+static inline void ownerCountAdd(size_t *counter, size_t n) {
+  __atomic_store_n(counter, *counter + n, __ATOMIC_RELAXED);
+}
+
+static inline void ownerCountAddRelease(size_t *counter, size_t n) {
+  __atomic_store_n(counter, *counter + n, __ATOMIC_RELEASE);
+}
+
 static enum FullnessGroup fullness(GC_state s, SuperBlock sb) {
   size_t free = sb->numBlocksFree;
 
@@ -285,7 +303,7 @@ static void mmapNewSuperBlocks(
     prependSuperBlock(getFullnessGroup(s, ball, 0, COMPLETELY_EMPTY), sb);
   }
 
-  ball->numBlocksMapped += count*(SUPERBLOCK_SIZE(s));
+  ownerCountAdd(&(ball->numBlocksMapped), count*(SUPERBLOCK_SIZE(s)));
 }
 
 
@@ -309,7 +327,7 @@ static Blocks allocateInSuperBlock(
 
     sb->numBlocksFree -= (1 << sb->sizeClass);
     assert(sb->owner != NULL);
-    sb->owner->numBlocksAllocated[purpose] += (1 << sb->sizeClass);
+    ownerCountAdd(&(sb->owner->numBlocksAllocated[purpose]), (size_t)1 << sb->sizeClass);
 
     result->container = sb;
     result->numBlocks = 1 << sb->sizeClass;
@@ -324,7 +342,7 @@ static Blocks allocateInSuperBlock(
   sb->numBlocksFree -= (1 << sb->sizeClass);
 
   assert(sb->owner != NULL);
-  sb->owner->numBlocksAllocated[purpose] += (1 << sb->sizeClass);
+  ownerCountAdd(&(sb->owner->numBlocksAllocated[purpose]), (size_t)1 << sb->sizeClass);
 
   Blocks bs = (Blocks)result;
   bs->container = sb;
@@ -353,7 +371,7 @@ static void deallocateInSuperBlock(
   assert( purpose < NUM_BLOCK_PURPOSES );
 
   assert(sb->owner != NULL);
-  sb->owner->numBlocksFreed[purpose] += (1 << sb->sizeClass);
+  ownerCountAddRelease(&(sb->owner->numBlocksFreed[purpose]), (size_t)1 << sb->sizeClass);
 }
 
 
@@ -455,19 +473,23 @@ static void freeMegaBlock(GC_state s, MegaBlock mb, size_t sizeClass) {
       nb,
       (size_t)1 << (s->controls->megablockThreshold - 1));
       
-    atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_relaxed);
-    atomic_fetch_add_explicit(&(global->numBlocksReleased), nb, memory_order_relaxed);
+    atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_release);
+    atomic_fetch_add_explicit(&(global->numBlocksReleased), nb, memory_order_release);
     return;
   }
 
   size_t mbClass = sizeClass - s->controls->superblockThreshold;
+
+  /* Count the free before the megablock goes back on its list: once it is
+   * there, another processor can take it and count it as allocated, and
+   * queryBlocksInUse would then count it twice. */
+  atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_release);
 
   pthread_mutex_lock(&(global->megaBlockLock));
   mb->nextMegaBlock = global->megaBlockSizeClass[mbClass].firstMegaBlock;
   global->megaBlockSizeClass[mbClass].firstMegaBlock = mb;
   pthread_mutex_unlock(&(global->megaBlockLock));
 
-  atomic_fetch_add_explicit(&(global->numBlocksFreed[purpose]), nb, memory_order_relaxed);
   return;
 }
 
@@ -735,6 +757,59 @@ void queryCurrentBlockUsage(
 
   *numGlobalBlocksMapped += globalMapped;
   *numGlobalBlocksReleased += globalReleased;
+}
+
+
+/* Each processor's allocator's allocations and frees are counted by that
+ * processor only (frees by others are queued, and counted when the owner
+ * takes them back); the global allocator's are atomic adds by any
+ * processor. All only grow. They're summed over purposes before subtracting,
+ * because a block can be freed under another purpose than it was allocated
+ * with (HM_freeChunk passes BLOCK_FOR_UNKNOWN_PURPOSE). The frees are read
+ * first, with acquire loads that pair with the release stores (local
+ * allocators) or release adds (the global one) that count them, so the
+ * allocations read after them include those of every block they count as
+ * freed. An allocator that still comes out with more frees than allocations
+ * counts as 0; that is only a guard. */
+size_t queryBlocksInUse(GC_state s) {
+  size_t inUse = 0;
+
+  for (uint32_t i = 0; i < s->numberOfProcs; i++) {
+    BlockAllocator ball = s->procStates[i].blockAllocatorLocal;
+    size_t freed = 0;
+    size_t allocated = 0;
+    for (enum BlockPurpose p = 0; p < NUM_BLOCK_PURPOSES; p++)
+      freed += __atomic_load_n(&(ball->numBlocksFreed[p]), __ATOMIC_ACQUIRE);
+    for (enum BlockPurpose p = 0; p < NUM_BLOCK_PURPOSES; p++)
+      allocated += __atomic_load_n(&(ball->numBlocksAllocated[p]), __ATOMIC_RELAXED);
+    if (allocated > freed)
+      inUse += allocated - freed;
+  }
+
+  GlobalBlockAllocator global = s->blockAllocatorGlobal;
+  size_t freed = 0;
+  size_t allocated = 0;
+  for (enum BlockPurpose p = 0; p < NUM_BLOCK_PURPOSES; p++)
+    freed += atomic_load_explicit(&(global->numBlocksFreed[p]), memory_order_acquire);
+  for (enum BlockPurpose p = 0; p < NUM_BLOCK_PURPOSES; p++)
+    allocated += atomic_load_explicit(&(global->numBlocksAllocated[p]), memory_order_relaxed);
+  if (allocated > freed)
+    inUse += allocated - freed;
+
+  return inUse;
+}
+
+
+size_t queryBlocksMapped(GC_state s) {
+  size_t mapped = 0;
+  for (uint32_t i = 0; i < s->numberOfProcs; i++) {
+    BlockAllocator ball = s->procStates[i].blockAllocatorLocal;
+    mapped += __atomic_load_n(&(ball->numBlocksMapped), __ATOMIC_RELAXED);
+  }
+  GlobalBlockAllocator global = s->blockAllocatorGlobal;
+  size_t released = atomic_load_explicit(&(global->numBlocksReleased), memory_order_acquire);
+  mapped += atomic_load_explicit(&(global->numBlocksMapped), memory_order_relaxed);
+  return (mapped > released) ? mapped - released : 0;
 }
 
 
