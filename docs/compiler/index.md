@@ -5,6 +5,10 @@ title: Compiler
 
 # Compiler
 
+{: .review }
+> This page is a first draft and may be incomplete or wrong in places. What
+> hasn't been checked against the code yet is listed at the end of the page.
+
 The MPL **compiler** is MLton, a whole-program optimizing compiler for
 Standard ML, extended for parallelism. It takes a program as a whole, through
 a series of intermediate languages, down to C or assembly, and links it with

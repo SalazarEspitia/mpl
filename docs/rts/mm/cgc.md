@@ -7,6 +7,10 @@ parent: Memory Management
 # Concurrent Garbage Collection (CGC)
 {: .no_toc }
 
+{: .review }
+> This page is a first draft and may be incomplete or wrong in places. What
+> hasn't been checked against the code yet is listed at the end of the page.
+
 ## Table of Contents
 {: .no_toc .text-delta }
 1. Table of Contents
