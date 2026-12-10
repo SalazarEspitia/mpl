@@ -1056,7 +1056,9 @@ objptr relocateObject(
   pointer p = objptrToPointer(op, NULL);
   assert(!hasFwdPtr(p));
   assert(HM_HH_isLevelHead(tgtHeap));
-  GC_header header = getHeader(p);
+  /* in the concurrent phase a reader may pin p at the same time; the CAS
+   * below checks that the header is still this one */
+  GC_header header = getHeaderRelaxed(p);
   assert (!isFwdHeader(header));
 
   if (pinType(header) != PIN_NONE)
@@ -1255,29 +1257,40 @@ void markAndAdd(
     return;
   }
 
-  if (hasFwdPtr(p))
+  /* one load of the header for the decisions below: readers may pin or mark
+   * p at the same time, and each decision either tolerates a stale value or
+   * is checked again by a CAS (tryUnpinWithDepth, relocateObject); only this
+   * collection forwards p */
+  GC_header header = getHeaderRelaxed(p);
+
+  if (isFwdHeader(header))
   {
-    objptr fop = getFwdPtr(p);
+    objptr fop = (objptr)header;
+    assert(fop == getFwdPtr(p));
     assert(!hasFwdPtr(objptrToPointer(fop, NULL)));
     assert(isObjptrInToSpace(fop, args));
     assert(HM_getObjptrDepth(fop) == opDepth);
-    *opp = fop; // SAM_UNSAFE :: potential bug here because race with reader
+    // SAM_UNSAFE :: potential bug here because race with reader
+    /* release: a reader that loads fop from this field (an acquire load in
+     * the read barrier or in its traversal of an immutable object) sees the
+     * copy's header and contents */
+    __atomic_store_n(opp, fop, __ATOMIC_RELEASE);
     return;
   }
-  else if (CC_isPointerMarked(p)) {
+  else if ((MARK_MASK & header) == MARK_MASK) { /* CC_isPointerMarked(p) */
     assert (pinType(getHeader(p)) == PIN_ANY);
     return;
   }
 
-  if (isPinned(op) && unpinDepthOf(op) >= opDepth) {
+  enum PinType pt = pinType(header);
+  if (pt != PIN_NONE && unpinDepthOfH(header) >= opDepth) {
     // This object should be unpinned. BUT, it's possible that concurrently
     // it gets repinned (to a shallower unpin depth). 
     //
     // So, if this call returns false, no problem.
     tryUnpinWithDepth(op, opDepth);
+    pt = pinType(getHeaderRelaxed(p));
   }
-
-  enum PinType pt = pinType(getHeader(p));
 
   if (pt == PIN_DOWN)
   {
@@ -1299,7 +1312,8 @@ void markAndAdd(
     if (relocateSuccess)
     {
       chunk->retireChunk = true;
-      *opp = op_new;
+      /* release, as for fop above: readers may load this field now */
+      __atomic_store_n(opp, op_new, __ATOMIC_RELEASE);
       assert(!hasFwdPtr(objptrToPointer(op_new, NULL)));
       CC_workList_push(s, &(args->worklist), op_new);
     }
@@ -1405,7 +1419,7 @@ void addEntangledToRemSet(
   uint32_t opDepth,
   struct ForwardHHObjptrArgs *args) {
   pointer p = objptrToPointer(op, NULL);
-  GC_header header = getHeader(p);
+  GC_header header = getHeaderRelaxed(p);
 
   if (pinType(header) == PIN_ANY && !CC_isPointerMarked(p))
   {
@@ -1790,9 +1804,16 @@ void forwardHHObjptr(
     return;
   }
 
-  if (hasFwdPtr(p))
+  /* one load of the header for the decisions below: readers may pin or mark
+   * p at the same time, and each decision either tolerates a stale value or
+   * is checked again by a CAS (tryUnpinWithDepth); only this collection
+   * forwards p */
+  GC_header header = getHeaderRelaxed(p);
+
+  if (isFwdHeader(header))
   {
-    objptr fop = getFwdPtr(p);
+    objptr fop = (objptr)header;
+    assert(fop == getFwdPtr(p));
     assert(!hasFwdPtr(objptrToPointer(fop, NULL)));
     assert(isObjptrInToSpace(fop, args));
     assert(HM_getObjptrDepth(fop) == opDepth);
@@ -1804,7 +1825,7 @@ void forwardHHObjptr(
 
   assert(!hasFwdPtr(p));
 
-  if (CC_isPointerMarked(p))
+  if ((MARK_MASK & header) == MARK_MASK) /* CC_isPointerMarked(p) */
   {
     // this object is collected in-place.
     return;
@@ -1815,7 +1836,7 @@ void forwardHHObjptr(
    * semantically unpinned, but just haven't been marked as such yet. Here,
    * we are lazily checking to see if this object should have been unpinned.
    */
-  if (isPinned(op) && unpinDepthOf(op) < opDepth)
+  if (pinType(header) != PIN_NONE && unpinDepthOfH(header) < opDepth)
   {
     // This is a truly pinned object
     assert(listContainsChunk(&(args->pinned[opDepth]),
@@ -1826,7 +1847,7 @@ void forwardHHObjptr(
   {
     assert(pinType(op) != PIN_ANY);
 
-    if (isPinned(op)) {
+    if (pinType(header) != PIN_NONE) {
       assert(unpinDepthOf(op) >= opDepth);
       // This object should be unpinned
       if (!tryUnpinWithDepth(op, opDepth)) {
@@ -1853,9 +1874,10 @@ void forwardHHObjptr(
     size_t objectBytes;
     size_t copyBytes;
 
-    /* compute object size and bytes to be copied */
+    /* compute object size and bytes to be copied (from the type bits of
+     * the header loaded above, which an unpin does not change) */
     tag = computeObjectCopyParameters(s,
-                                      getHeader(p),
+                                      header,
                                       p,
                                       &objectBytes,
                                       &copyBytes,

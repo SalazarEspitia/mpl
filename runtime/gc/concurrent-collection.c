@@ -18,7 +18,7 @@ void GC_updateObjectHeader(
   GC_header newHeader)
 {
   while (TRUE) {
-    GC_header oldHeader = getHeader(p);
+    GC_header oldHeader = getHeaderRelaxed(p);
     GC_header desired = (oldHeader & MARK_MASK) | newHeader;
     if (__sync_bool_compare_and_swap(getHeaderp(p), oldHeader, desired)) {
       assert((oldHeader & MARK_MASK) == (desired & MARK_MASK));
@@ -117,7 +117,7 @@ bool CC_closeStack(ConcurrentPackage cp, HM_chunkList removed) {
 }
 
 bool CC_isPointerMarked (pointer p) {
-  return ((MARK_MASK & getHeader (p)) == MARK_MASK);
+  return ((MARK_MASK & getHeaderRelaxed (p)) == MARK_MASK);
 }
 
 bool chunkIsInList(HM_chunk chunk, HM_chunkList list) {
@@ -677,7 +677,7 @@ void CC_tryUnpinOrKeepPinned(
     /* otherwise, object stays pinned, and we have to keep this remembered
     * entry into the toSpace. */
   } else {
-    GC_header header = getHeader(objptrToPointer(remElem->object, NULL));
+    GC_header header = getHeaderRelaxed(objptrToPointer(remElem->object, NULL));
     if (pinType(header) == PIN_ANY &&
       unpinDepthOfH(header) >= HM_HH_getDepth(args->tgtHeap)) {
       return;
