@@ -145,8 +145,11 @@ void Assignable_writeBarrier(
   if (dstHH->depth >= 1 && isObjptr(readVal) && s->wsQueueTop!=BOGUS_OBJPTR) {
     pointer currp = objptrToPointer(readVal, NULL);
     HM_HierarchicalHeap currHH = HM_getLevelHead(HM_getChunkOf(currp));
+    /* Relaxed: any value written concurrently gives a sequentially
+     * possible answer. */
     if (currHH->depth == dstHH->depth
-        && HM_HH_getConcurrentPack(currHH)->ccstate != CC_UNREG
+        && __atomic_load_n(&(HM_HH_getConcurrentPack(currHH)->ccstate),
+                           __ATOMIC_RELAXED) != CC_UNREG
         && !CC_isPointerMarked(currp))
     {
       HM_HH_addRootForCollector(s, currHH, currp);
@@ -180,7 +183,8 @@ void Assignable_writeBarrier(
        * or internal (within a chain) pointer to a snapshotted heap
        */
       if(dd > sd ||
-        ((HM_HH_getConcurrentPack(srcHH)->ccstate != CC_UNREG) &&
+        ((__atomic_load_n(&(HM_HH_getConcurrentPack(srcHH)->ccstate),
+                          __ATOMIC_RELAXED) != CC_UNREG) &&
         dd == sd))
       {
         return;
