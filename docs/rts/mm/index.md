@@ -28,8 +28,10 @@ the papers "Hierarchical Memory Management for Parallel Programs" and
 
 Each task allocates in heaps of its own. When a task forks, both sides go
 on one level deeper: the new side gets its heap at that depth at once
-(`forceLeftHeap`), and the forking side gets its new heap lazily, when
-`HM_HH_extend` next runs (when it next needs a chunk). When they join, their
+(`forceLeftHeap`). The forking side keeps its current chunk until it needs a
+new one; that leftover of an old optimization has known problems, and
+`forceLeftHeap` is the way to avoid it
+([Hierarchical Heaps](heap.html#depths)). When they join, their
 heaps are merged into the parent's. The heaps of all running tasks form a
 tree, the **heap hierarchy**, which mirrors the tree of tasks
 ([Hierarchical Heaps](heap.html)).

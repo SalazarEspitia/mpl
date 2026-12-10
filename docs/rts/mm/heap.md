@@ -42,11 +42,29 @@ same as the fork depth of the task it was made for. Depth 0 is the
 **root heap**, which holds what the program allocates before the scheduler
 starts. The scheduler runs the main program at depth 1, and each promoted fork
 adds one: both the forking task and the new task continue at depth d + 1
-(see [Scheduling](../sched)). The new task gets a heap at that depth at once
-(`forceLeftHeap`). The forking task keeps allocating in its current chunk,
-at depth d, until it needs a new one, and `HM_HH_extend` then makes its heap
-at depth d + 1. So a thread's leaf heap can be shallower than the thread's
-depth.
+(see [Scheduling](../sched)).
+
+A thread's depth and the heap it allocates in can differ. Setting the depth
+(`HH.setDepth`) does not move the thread: it keeps allocating in its current
+chunk, in a shallower heap, until it needs a new chunk, and only then does
+`HM_HH_extend` make its heap at the new depth. So a thread's leaf heap can be
+shallower than the thread's depth. This is what remains of an old
+optimization, "use ancestor chunk" (or "use parent chunk"), which has known
+problems, especially with pinning and down-pointers. The intent is to call
+[`forceLeftHeap`]({% src runtime/gc/hierarchical-heap.c "void HM_HH_forceLeftHeap(" %})
+wherever the old behaviour would be unsafe or a problem: it makes the
+thread's heap at its depth and a new chunk there at once. The scheduler
+calls it for the new task of each promoted fork; the forking task still
+continues in its current chunk.
+
+{: .note }
+Code that needs a thread to allocate at its own depth should call
+`forceLeftHeap` there, rather than rely on the depth alone or work around
+the old behaviour in the collector
+([review of MPLLang/mpl#297](https://github.com/MPLLang/mpl/pull/297#discussion_r4858635586)).
+That pull request adds such a call right after the scheduler sets the main
+program's depth to 1, so that the main program's later allocations leave
+the root heap.
 
 Nothing collects the root heap. A
 [Local Garbage Collection](lgc.html) skips any pointer into it

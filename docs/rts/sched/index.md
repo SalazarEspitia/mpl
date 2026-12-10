@@ -179,11 +179,14 @@ places that heap at the depth of the fork
 and runs the thread one level deeper. The right side then starts a new heap
 at that deeper level at once
 ([`forceLeftHeap`]({% src basis-library/schedulers/spork/Scheduler.sml "val _ = HH.forceLeftHeap(myWorkerId(), thread)" %})).
-The forking side gets its new heap lazily, when `HM_HH_extend` next runs
-(when it next needs a chunk); until then it keeps allocating in its chunk
-one level up. So each task ends up allocating in heaps of its own, which
-are merged into its parent's at the join (see
-[Hierarchical Heaps](../mm/heap.html)).
+The forking side only has its depth raised (`HH.setDepth`): it keeps
+allocating in its chunk one level up until it needs a new one, when
+`HM_HH_extend` makes its heap at the new depth. That is a leftover of an
+old optimization with known problems; where it would be unsafe, the
+scheduler should call `forceLeftHeap` instead
+([Hierarchical Heaps](../mm/heap.html#depths)). Either way each task ends
+up allocating in heaps of its own, which are merged into its parent's at
+the join.
 
 The deque's indices are depths: its bottom is the depth of the running
 thread. A [Local Garbage Collection](../mm/lgc.html) uses this to claim the
