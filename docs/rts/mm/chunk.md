@@ -16,7 +16,7 @@ A **chunk** is a contiguous, block-aligned region of memory that holds
 [Heap Objects](object.html) or other run-time data. Every [heap](heap.html) stores its objects in a
 list of chunks. Each chunk begins with its metadata, the **chunk descriptor**,
 which is the type
-[`HM_chunk`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.h#L45-L90)
+[`HM_chunk`]({% src runtime/gc/chunk.h "struct HM_chunk {" "} __attribute__((aligned(8)));" %})
 in `runtime/gc/chunk.h`.
 
 Chunks are made of **blocks**, which come from the run-time system's
@@ -28,31 +28,31 @@ commit `10112587c`.
 A **block** is a fixed-size, aligned piece of memory. The block size is set
 once, at startup, with the run-time option `block-size` (or its other name,
 `min-chunk`). The default is the larger of the system page size and 4096 bytes
-([`init.c`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/init.c#L577-L580)).
+([`init.c`]({% src runtime/gc/init.c "/* Not arbitrary;" "s->controls->allocBlocksMinSize = 1024 * s->controls->blockSize;" %})).
 The block size must be a power of two and a multiple of the page size
-([`init.c`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/init.c#L675-L680)).
+([`init.c`]({% src runtime/gc/init.c "unless (isAligned(s->controls->blockSize," 'die ("block-size must be a power of two");' %})).
 
 A chunk is one or more contiguous blocks, starting at a block boundary. The
 comment on `HM_chunk` states the key invariant: every object in a chunk begins
 within the chunk's
-[first block](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.h#L35-L37).
+[first block]({% src runtime/gc/chunk.h "* A CRUCIAL INVARIANT" "* any arbitrary objptr by masking the pointer." %}).
 So the descriptor of the chunk that holds an object is found by rounding the
 object's address down to a multiple of the block size. This is what
-[`HM_getChunkOf`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.h#L136-L148)
+[`HM_getChunkOf`]({% src runtime/gc/chunk.h "/* Find the associated" "}" %})
 does, and it is the first step of a [Heap Query](heap-query.html). When an
 allocation would cross a block boundary,
-[`newObject`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/new-object.c#L26-L44)
+[`newObject`]({% src runtime/gc/new-object.c "/* If the allocation" "}" %})
 starts a new chunk after it, so that no later object begins past the first
 block.
 
 After the descriptor comes an optional **start gap**, then the objects. The
 objects end at the chunk's **frontier**; the space from the frontier to the
 chunk's **limit** (its end) is free.
-[`HM_getChunkStart`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.c#L427-L429)
+[`HM_getChunkStart`]({% src runtime/gc/chunk.c "pointer HM_getChunkStart(HM_chunk" "}" %})
 gives the address just past the descriptor and the gap. The mutator allocates
 by bumping its own frontier; the run-time system copies it into the chunk's
 `frontier` field
-([comment](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.h#L291-L304)).
+([comment]({% src runtime/gc/chunk.h "/** These functions" "void HM_updateChunkFrontier(HM_chunk chunk, pointer frontier);" %})).
 The figure shows a chunk of one block.
 
 ![Layout of a chunk]({{site.baseurl}}/assets/chunk-layout.png){:width="85%"}
@@ -61,7 +61,7 @@ Only the fixed-size allocator, which holds heap records and union-find nodes,
 makes a start gap: it keeps a pointer to the allocator there, so that a freed
 element can find its owner
 ([`fixed-size-allocator.c`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/fixed-size-allocator.c#L84-L96)).
-[`HM_shiftChunkStart`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.c#L431-L452)
+[`HM_shiftChunkStart`]({% src runtime/gc/chunk.c "pointer HM_shiftChunkStart(HM_chunk" "}" %})
 makes the gap: it must fit in one byte, ends on an 8-byte boundary, and can
 only grow while the chunk holds no objects.
 
@@ -69,12 +69,12 @@ A chunk may hold many objects, but some objects get a chunk of their own.
 For example:
 
 * a sequence of at least half a block
-  ([`GC_sequenceAllocate`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/sequence-allocate.c#L178-L181),
-  [`allocateLargeSequence`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/sequence-allocate.c#L100-L109));
+  ([`GC_sequenceAllocate`]({% src runtime/gc/sequence-allocate.c "if (sequenceSizeAligned < s->controls->blockSize" "frontier = allocateLargeSequence(s, sequenceSizeAligned, ensureBytesFree);" %}),
+  [`allocateLargeSequence`]({% src runtime/gc/sequence-allocate.c "if (!HM_HH_extend(s, thread, sequenceSizeAligned))" "newChunk->mightContainMultipleObjects = FALSE;" %}));
 * the call-stack of a thread made by
-  [`newThreadWithHeap`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/new-object.c#L174-L185);
+  [`newThreadWithHeap`]({% src runtime/gc/new-object.c "HM_chunk sChunk" "sChunk->mightContainMultipleObjects = FALSE;" %});
 * a call-stack that grows, in
-  [`growStackCurrent`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/garbage-collection.c#L85-L96).
+  [`growStackCurrent`]({% src runtime/gc/garbage-collection.c "HM_chunk newChunk" "newChunk->levelHead = HM_HH_getUFNode(newhh);" %}).
 
 Such a chunk has its `mightContainMultipleObjects` field set to false.
 
@@ -82,7 +82,7 @@ Such a chunk has its `mightContainMultipleObjects` field set to false.
 
 Chunks are linked into doubly linked **chunk lists** through the descriptor's
 `nextChunk` and `prevChunk` fields. A list is an
-[`HM_chunkList`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.h#L93-L106),
+[`HM_chunkList`]({% src runtime/gc/chunk.h "struct HM_chunkList {" "} __attribute__((aligned(8)));" %}),
 with these fields, in order:
 
 * `firstChunk` and `lastChunk` (`HM_chunk`): the two ends of the list.
@@ -91,14 +91,14 @@ with these fields, in order:
 * `size` (`size_t`): the total size of the list's chunks.
 
 A comment notes that some chunk lists keep these two sizes up to date and
-[others do not](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.c#L628-L632).
+[others do not]({% src runtime/gc/chunk.c "/* SAM_NOTE:" "*/" %}).
 
 Each heap,
-[`HM_HierarchicalHeap`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/hierarchical-heap.h#L53-L81),
+[`HM_HierarchicalHeap`]({% src runtime/gc/hierarchical-heap.h "typedef struct HM_HierarchicalHeap {" "} *HM_HierarchicalHeap;" %}),
 keeps its objects in the chunk list `chunkList`. Other run-time data is
 stored in chunk lists too; for example, a heap's entanglement suspects are in
 its `entanglementSuspects` list.
-[`HM_appendChunkList`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.c#L560-L594)
+[`HM_appendChunkList`]({% src runtime/gc/chunk.c "void HM_appendChunkList(HM_chunkList" "^}" %})
 joins one list onto the end of another by relinking the ends.
 
 ### Getting and freeing a chunk
@@ -107,8 +107,8 @@ joins one list onto the end of another by relinking the ends.
 takes a size in bytes and appends a new chunk with at least that much free
 space to a list. It adds the size of the descriptor, rounds up to whole
 blocks, gets the blocks from the block allocator, and sets up the descriptor
-([`HM_getFreeChunkWithPurpose`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.c#L123-L135),
-[`HM_initializeChunk`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.c#L90-L120)).
+([`HM_getFreeChunkWithPurpose`]({% src runtime/gc/chunk.c "HM_chunk HM_getFreeChunkWithPurpose(GC_state" "}" %}),
+[`HM_initializeChunk`]({% src runtime/gc/chunk.c "HM_chunk HM_initializeChunk(pointer" "}" %})).
 The block allocator may hand out more blocks than requested. The chunk's
 `limit` still follows the rounded request, and its `numBlocks` field records
 how many blocks the chunk owns.
@@ -116,7 +116,7 @@ how many blocks the chunk owns.
 returns all of them to the [Block Allocator](block-allocator.html).
 
 To give a thread more room,
-[`HM_HH_extend`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/hierarchical-heap.c#L616-L669)
+[`HM_HH_extend`]({% src runtime/gc/hierarchical-heap.c "bool HM_HH_extend(GC_state" "^}" %})
 adds a new chunk to the thread's heap at its current depth (making that heap
 if needed), sets the chunk's `levelHead` to the heap's union-find node, and
 makes it the thread's current chunk.
@@ -126,11 +126,11 @@ makes it the thread's current chunk.
 `struct HM_chunk` has the fields below, in this order. The struct is 8-byte
 aligned, and a
 compile-time assertion checks that its size is
-[a multiple of 8](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.h#L108-L109).
+[a multiple of 8]({% src runtime/gc/chunk.h "COMPILE_TIME_ASSERT(HM_chunk__aligned," "(sizeof(struct HM_chunk) % 8) == 0);" %}).
 
 * `levelHead` (`struct HM_UnionFindNode *`): the union-find node that leads
   to the heap holding the chunk.
-  [`HM_getLevelHead`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.c#L509-L519)
+  [`HM_getLevelHead`]({% src runtime/gc/chunk.c "HM_HierarchicalHeap HM_getLevelHead(HM_chunk" "^}" %})
   follows it to the heap (see [Heap Queries](heap-query.html)). It is `NULL` in
   a new chunk, and
   [`HM_unlinkChunk`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.c#L276-L315)
@@ -142,7 +142,7 @@ compile-time assertion checks that its size is
 * `pinnedDuringCollection` (`bool`): used only during a
   [Local Garbage Collection](lgc.html), to mark which chunks hold pinned
   objects. It is always false
-  [outside a collection](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.h#L65-L67).
+  [outside a collection]({% src runtime/gc/chunk.h "/* this bool" "bool pinnedDuringCollection;" %}).
 * `retireChunk` (`bool`): set when a local collection moves an object out of
   the chunk while it processes remembered-set entries
   ([`hierarchical-heap-collection.c`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/hierarchical-heap-collection.c#L1296-L1302)),
@@ -150,7 +150,7 @@ compile-time assertion checks that its size is
   ([`concurrent-list.c`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/concurrent-list.c#L210-L214)).
   When a local collection frees a heap's chunks, it hands a chunk with this
   flag set to epoch-based reclamation (`HM_EBR_retire`)
-  [instead of freeing it](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/hierarchical-heap-collection.c#L735-L744).
+  [instead of freeing it]({% src runtime/gc/hierarchical-heap-collection.c "HM_chunk chunk = level->firstChunk;" "HM_freeChunkWithInfo(s, chunk, &infoc, BLOCK_FOR_HEAP_CHUNK);" %}).
 * `mightContainMultipleObjects` (`bool`): true in a new chunk; false in a
   chunk that holds a single large sequence or a call-stack.
 * `tmpHeap` (`void*`): used by a
@@ -166,14 +166,14 @@ compile-time assertion checks that its size is
   It is `DECHECK_BOGUS_TID` when the program is compiled with
   `-detect-entanglement false`.
 * `magic` (`uint32_t`): set to
-  [`CHUNK_MAGIC`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.h#L25)
+  [`CHUNK_MAGIC`]({% src runtime/gc/chunk.h "#define CHUNK_MAGIC" %})
   (`0xcafeface`) and checked by assertions. Freeing a chunk overwrites it with
   `0xfacefade`.
 * `numSuspects` (`uint32_t`): the number of entanglement-suspect entries
   that point into the chunk. A concurrent collection keeps the chunk while it
   is nonzero
-  ([comment](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/chunk.h#L85-L88),
-  [`concurrent-collection.c`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/concurrent-collection.c#L1027-L1033)).
+  ([comment]({% src runtime/gc/chunk.h "/* The number" "uint32_t numSuspects;" %}),
+  [`concurrent-collection.c`]({% src runtime/gc/concurrent-collection.c "for (HM_chunk chunk = HM_getChunkListFirstChunk(origList);" "}" %})).
   It is not declared `_Atomic`, but the comment says it is accessed only
   atomically, and the counting functions use atomic built-ins
   ([`ES_countSuspect`](https://github.com/MPLLang/mpl/blob/10112587ce05b4c2d0eeee37ff002a373960927d/runtime/gc/entanglement-suspects.h#L16-L26)).
