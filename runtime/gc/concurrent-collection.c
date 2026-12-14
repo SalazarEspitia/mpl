@@ -92,7 +92,7 @@ void CC_initStack(GC_state s, ConcurrentPackage cp) {
 }
 
 void CC_addToStack (GC_state s, ConcurrentPackage cp, pointer p) {
-  /* one read: CC_retireStack may set it to NULL meanwhile */
+  /* one read: NULL if never set up or already retired (CC_retireStack) */
   CC_stack* list = __atomic_load_n(&(cp->rootList), __ATOMIC_RELAXED);
   if(list==NULL) {
     // Its NULL because we won't collect this heap. so no need to snapshot
@@ -118,9 +118,8 @@ void CC_freeStack(GC_state s, ConcurrentPackage cp) {
   }
 }
 
-/* For a CC_DONE heap: a barrier on another processor (an entangled write)
- * may still push to its list. Closed, so the push is refused; freed through
- * the heap records' EBR, which covers that barrier. */
+/* For a CC_DONE heap, whose list an entangled barrier may still reach:
+ * close it (later pushes are refused), free it after hhEBR's grace period. */
 void CC_retireStack(GC_state s, ConcurrentPackage cp) {
   CC_stack* list = cp->rootList;
   if (list != NULL) {
