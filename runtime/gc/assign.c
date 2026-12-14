@@ -54,6 +54,10 @@ static inline void entangledReadsSpinPause(void) {
 }
 
 void Assignable_initEntangledReads(GC_state s) {
+#ifndef DETECT_ENTANGLEMENT
+  /* Without detection no barrier opens the window and no collection waits. */
+  s->entangledReads = NULL;
+#else
   /* Aligned to the padding, so that no counter shares a cache line with
    * other data (128 bytes: Apple's line, two of x86-64's). */
   size_t bytes =
@@ -65,9 +69,11 @@ void Assignable_initEntangledReads(GC_state s) {
     DIE("could not allocate the entangled-read counters");
   memset(counters, 0, bytes);
   s->entangledReads = (size_t *)counters;
+#endif
 }
 
 void Assignable_waitForEntangledReads(GC_state s) {
+  assert(NULL != s->entangledReads);
   /* Pairs with the fence in enterEntangledRead: the stores that happen
    * before the collection (this processor's own; for a concurrent
    * collection, the owner's before the registration) are ordered before the
