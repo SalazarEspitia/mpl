@@ -877,6 +877,20 @@ void CC_collectWithRoots(
 
   // struct HM_chunkList pinnedChunks;
   // HM_initChunkList(&pinnedChunks);
+
+#ifdef DETECT_ENTANGLEMENT
+  /* An entangled reader may hold an object of this heap that it loaded from
+   * a field the owner overwrote before this collection was registered, so
+   * that neither the snapshot nor the write barrier's record of overwritten
+   * values has it, and not have pinned and remembered it yet. Let every such
+   * read finish before the remembered set is taken just below; see "The
+   * entangled-read window" in assign.c. The owner's stores happen before
+   * this point (through the registration and the switch to this collection),
+   * which is what the fence in the wait pairs with; values overwritten after
+   * the registration are recorded by the write barrier. */
+  Assignable_waitForEntangledReads(s);
+#endif
+
   CC_filterPinned(s, initialDepth, targetHH, lists.fromHead, lists.toHead);
 
   struct HM_foreachDownptrClosure forwardPinnedClosure =
