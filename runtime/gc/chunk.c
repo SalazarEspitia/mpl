@@ -551,9 +551,12 @@ HM_HierarchicalHeap HM_getLevelHeadPathCompress(HM_chunk chunk) {
     cursor = parent;
   }
 
-  /* Relaxed: a stale store leaves a node on the path to the same root. */
+  /* CAS from start, so a move of the chunk since start was read (a
+   * relocation, an LGC resetting a kept chunk's head) is not undone. */
   if (cursor != start) {
-    __atomic_store_n(&(chunk->levelHead), cursor, __ATOMIC_RELAXED);
+    HM_UnionFindNode expected = start;
+    __atomic_compare_exchange_n(&(chunk->levelHead), &expected, cursor,
+                                false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
   }
 
   assert(NULL != cursor->payload);
