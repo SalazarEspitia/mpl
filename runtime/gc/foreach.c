@@ -8,12 +8,14 @@
  */
 
 void callIfIsObjptr (GC_state s, GC_foreachObjptrClosure f, objptr *opp) {
-  objptr op = *opp;
+  /* Relaxed: other processors may write a forwarded pointer back here
+   * (make_entangled, the LGC's markAndAdd). */
+  objptr op = __atomic_load_n(opp, __ATOMIC_RELAXED);
   if (isObjptr(op)) {
     LOG(LM_FOREACH, LL_DEBUG,
         "Calling for opp "FMTPTR" op "FMTOBJPTR,
         ((uintptr_t)(opp)),
-        *opp);
+        op);
     f->fun(s, opp, op, f->env);
   }
 }
