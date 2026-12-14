@@ -124,8 +124,10 @@ in parallel when there are more than 10000 of them. For each entry
 ([`clear_suspect`]({% src runtime/gc/entanglement-suspects.c "void clear_suspect(" %})),
 an object pinned with `PIN_ANY` whose unpin depth is shallower than that heap
 stays a suspect, and its entry moves to the heap at its unpin depth. For the
-others, the suspect bit is cleared with a compare-and-swap; if that fails,
-the entry is kept for the next join. Each chunk counts the suspect entries
+others, the suspect bit is cleared with a compare-and-swap. If that fails,
+the serial path keeps the entry for the next join, and the parallel one
+([`clear_suspect_par_safe`]({% src runtime/gc/entanglement-suspects.c "void clear_suspect_par_safe(" %}))
+reads the header again and retries. Each chunk counts the suspect entries
 that point into it (`numSuspects`), so that a
 [concurrent collection](../mm/cgc.html) does not free a chunk while an entry
 still points there.

@@ -67,7 +67,7 @@ the vibe code generators call `Assignable_readBarrier` directly
 
 ## The slow path
 
-[`Assignable_readBarrier`]({% src runtime/gc/assign.c "if (!isObjptr(ptr) || HM_HH_getDepth(objHH) == 0 || !ES_contains(NULL, obj))" %})
+[`Assignable_readBarrier`]({% src runtime/gc/assign.c "HM_HierarchicalHeap objHH = HM_getLevelHead(HM_getChunkOf(objp));" %})
 in `runtime/gc/assign.c` reads the field again, with acquire ordering. It
 returns the value as it is if:
 

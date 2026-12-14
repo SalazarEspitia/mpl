@@ -99,8 +99,8 @@ never changes an object's depth.
    than its unpin depth
    ([`tryUnpinWithDepth`]({% src runtime/gc/pin.c "bool tryUnpinWithDepth(objptr op, uint32_t opDepth) {" %})).
    Entries still needed are kept, in the to-space's remembered set, and the
-   pinned object is traced from in place (`LGC_markAndScan`,
-   [called here]({% src runtime/gc/hierarchical-heap-collection.c "LGC_markAndScan(s, remElem, rawArgs);" %})):
+   pinned object is traced from in place
+   ([`LGC_markAndScan`]({% src runtime/gc/hierarchical-heap-collection.c "void LGC_markAndScan(GC_state s, HM_remembered remElem, void *rawArgs);" %})):
    its chunk is moved to a list of pinned chunks for its depth, and marked
    with `pinnedDuringCollection`. Other processors may pin these objects
    meanwhile, so in this step forwarding pointers are installed with a
