@@ -217,6 +217,11 @@ void Assignable_writeBarrier(
   }
 
   uint32_t dd = dstHH->depth;
+#if ASSERT && defined(DETECT_ENTANGLEMENT)
+  if (dd == 0) /* probe-tac (test only) */
+    fprintf(stderr, "tac-global: proc %u dst %p (depth 0) := src %p depth %u\n",
+      s->procNumber, (void*)dstp, (void*)srcp, srcHH->depth);
+#endif
   bool src_de = decheck_opt_fast(s, srcp) || decheck(s, src);
   if (src_de) {
     bool dst_de = decheck_opt_fast(s, dstp) || decheck(s, dst);
