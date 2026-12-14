@@ -281,7 +281,8 @@ void callIfIsObjptrAcquire (GC_state s, GC_foreachObjptrClosure f, objptr *opp) 
  * its concurrent phase and store the address of a relocated copy into a
  * field with a compare-and-swap (markAndAdd); the acquire load of each field
  * pairs with it, so the reads of the object the field points to see the
- * copy. The collectors' scans keep foreachObjptrInObject's plain loads.
+ * copy. The collectors' scans keep foreachObjptrInObject (relaxed loads
+ * once fork PR 72 is in).
  *
  * Immutable objects are normal objects and sequences; any other tag goes to
  * foreachObjptrInObject.
