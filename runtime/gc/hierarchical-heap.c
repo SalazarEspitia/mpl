@@ -324,8 +324,8 @@ void HM_HH_merge(
   assert(childThread->currentDepth == parentThread->currentDepth);
   assert(childThread->currentDepth >= 1);
 
-  /* No CC_freeStack here: the zip closes the list of each heap it links
-   * away, and childHH may stay a level head (no parent heap at its depth). */
+  // free stack of joining heap
+  CC_freeStack(s, HM_HH_getConcurrentPack(childHH));
 
   /* Merge levels. */
   parentThread->hierarchicalHeap = HM_HH_zip(s, parentHH, childHH);
