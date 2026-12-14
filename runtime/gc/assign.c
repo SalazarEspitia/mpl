@@ -95,6 +95,49 @@ static inline bool decheck_opt_fast (GC_state s, pointer p) {
 }
 
 
+
+#if ASSERT && defined(DETECT_ENTANGLEMENT)
+#include <execinfo.h>
+/* probe-tac (test only): where heap h sits relative to the current thread. */
+static const char *tacWhere(GC_state s, HM_HierarchicalHeap h, uint32_t *d) {
+  for (HM_HierarchicalHeap c = getThreadCurrent(s)->hierarchicalHeap; c != NULL; c = c->nextAncestor) {
+    *d = HM_HH_getDepth(c);
+    if (c == h) return "spine";
+    for (HM_HierarchicalHeap x = c->subHeapForCC; x != NULL; x = x->subHeapForCC)
+      if (x == h) return "forCC";
+    for (HM_HierarchicalHeap x = c->subHeapCompletedCC; x != NULL; x = x->subHeapCompletedCC)
+      if (x == h) return "completedCC";
+  }
+  *d = 0;
+  return "off-thread";
+}
+
+/* probe-tac (test only): the barrier is about to check an unpinned source. */
+static void tacBarrier(GC_state s, objptr dst, objptr src,
+                       HM_HierarchicalHeap dstHH, HM_HierarchicalHeap srcHH) {
+  GC_header sh = getHeader(objptrToPointer(src, NULL));
+  if (pinType(sh) == PIN_ANY) return;
+  GC_header dh = getHeader(objptrToPointer(dst, NULL));
+  uint32_t sd = 0, dd = 0;
+  const char *sw = tacWhere(s, srcHH, &sd), *dw = tacWhere(s, dstHH, &dd);
+  fprintf(stderr,
+    "tac-barrier: proc %u thread depth %u tid %016llx | src %p depth %u %s(at %u) cc %d pin %d ud %u chunk tid %016llx"
+    " | dst %p depth %u %s(at %u) cc %d pin %d ud %u mutable %d suspect %d chunk tid %016llx\n",
+    s->procNumber, getThreadCurrent(s)->currentDepth,
+    (unsigned long long)getThreadCurrent(s)->decheckState.bits,
+    (void*)objptrToPointer(src, NULL), HM_HH_getDepth(srcHH), sw, sd,
+    (int)HM_HH_getConcurrentPack(srcHH)->ccstate, (int)pinType(sh), unpinDepthOfH(sh),
+    (unsigned long long)HM_getChunkOf(objptrToPointer(src, NULL))->decheckState.bits,
+    (void*)objptrToPointer(dst, NULL), HM_HH_getDepth(dstHH), dw, dd,
+    (int)HM_HH_getConcurrentPack(dstHH)->ccstate, (int)pinType(dh), unpinDepthOfH(dh),
+    (int)isMutableH(s, dh), (int)ES_contains(NULL, dst),
+    (unsigned long long)HM_getChunkOf(objptrToPointer(dst, NULL))->decheckState.bits);
+  void *frames[40];
+  int n = backtrace(frames, 40);
+  backtrace_symbols_fd(frames, n, 2);
+}
+#endif
+
 void Assignable_writeBarrier(
   GC_state s,
   objptr dst,
@@ -224,6 +267,9 @@ void Assignable_writeBarrier(
     }
 
   } else {
+#if ASSERT && defined(DETECT_ENTANGLEMENT)
+    tacBarrier(s, dst, src, dstHH, srcHH); /* probe-tac (test only) */
+#endif
     traverseAndCheck(s, &src, src, NULL);
   }
 
