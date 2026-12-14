@@ -508,9 +508,11 @@ pointer HM_storeInChunkList(GC_state s, HM_chunkList chunkList, void* p, size_t 
 
 HM_HierarchicalHeap HM_getLevelHead(HM_chunk chunk) {
   assert(chunk != NULL);
-  assert(chunk->levelHead != NULL);
   assert(chunk->magic == CHUNK_MAGIC);
-  HM_UnionFindNode cursor = chunk->levelHead;
+  /* Relaxed: path compression, the CC and the LGC store it concurrently. */
+  HM_UnionFindNode cursor =
+    __atomic_load_n(&(chunk->levelHead), __ATOMIC_RELAXED);
+  assert(cursor != NULL);
   while (cursor->representative != NULL) {
     cursor = cursor->representative;
   }
@@ -523,10 +525,11 @@ HM_HierarchicalHeap HM_getLevelHead(HM_chunk chunk) {
  * another processor links the root meanwhile (linkInto). See #227. */
 HM_HierarchicalHeap HM_getLevelHeadPathCompress(HM_chunk chunk) {
   assert(chunk != NULL);
-  assert(chunk->levelHead != NULL);
   assert(chunk->magic == CHUNK_MAGIC);
 
-  HM_UnionFindNode start = chunk->levelHead;
+  HM_UnionFindNode start =
+    __atomic_load_n(&(chunk->levelHead), __ATOMIC_RELAXED);
+  assert(start != NULL);
   HM_UnionFindNode cursor = start;
   while (true) {
     HM_UnionFindNode parent =
@@ -548,8 +551,12 @@ HM_HierarchicalHeap HM_getLevelHeadPathCompress(HM_chunk chunk) {
     cursor = parent;
   }
 
+  /* CAS from start, so a move of the chunk since start was read (a
+   * relocation, an LGC resetting a kept chunk's head) is not undone. */
   if (cursor != start) {
-    chunk->levelHead = cursor;
+    HM_UnionFindNode expected = start;
+    __atomic_compare_exchange_n(&(chunk->levelHead), &expected, cursor,
+                                false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
   }
 
   assert(NULL != cursor->payload);
@@ -656,11 +663,11 @@ void HM_assertChunkListInvariants(HM_chunkList chunkList) {
 #endif /* ASSERT */
 
 uint32_t HM_getObjptrDepth(objptr op) {
-  return HM_getLevelHead(HM_getChunkOf(objptrToPointer(op, NULL)))->depth;
+  return HM_HH_getDepth(HM_getLevelHead(HM_getChunkOf(objptrToPointer(op, NULL))));
 }
 
 uint32_t HM_getObjptrDepthPathCompress(objptr op) {
-  return HM_getLevelHeadPathCompress(HM_getChunkOf(objptrToPointer(op, NULL)))->depth;
+  return HM_HH_getDepth(HM_getLevelHeadPathCompress(HM_getChunkOf(objptrToPointer(op, NULL))));
 }
 
 bool listContainsChunk(HM_chunkList list, HM_chunk theChunk)
