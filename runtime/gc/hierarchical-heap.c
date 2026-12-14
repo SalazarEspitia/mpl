@@ -472,6 +472,7 @@ void HM_HH_promoteChunks(
       hh->subHeapForCC = parent->subHeapForCC;
       hh->subHeapCompletedCC = parent;
       parent->subHeapForCC = NULL;
+      ccj_on_join(s, HM_HH_getConcurrentPack(parent)); /* probe-cc-join */
 
       hh->depth--;
       /* in this case, hh becomes the primary, so we store suspects in hh instead.
@@ -841,6 +842,7 @@ void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
             HM_HH_getConcurrentPack(completed)->bytesSurvivedLastCollection);
       */
 
+      ccj_on_free(HM_HH_getConcurrentPack(completed)); /* probe-cc-join */
       CC_freeStack(s, HM_HH_getConcurrentPack(completed));
       linkInto(s, hh, completed);
       HM_appendChunkList(HM_HH_getChunkList(hh), HM_HH_getChunkList(completed));
@@ -1200,7 +1202,13 @@ Bool HM_HH_registerCont(
     ? s->controls->hhConfig.ccParThresholdRatio
     : s->controls->hhConfig.ccSeqThresholdRatio;
 
-  if (!checkPolicyforRoot(s, thread, thresholdRatio)) {
+  int ccjForce = ccj_force(HM_HH_getDepth(hh)); /* probe-cc-join */
+  if (ccjForce > 0) /* probe-cc-join: as checkPolicyforRoot records it */
+    HM_HH_getConcurrentPack(hh)->bytesAllocatedSinceLastCollection =
+      HM_getChunkListSize(HM_HH_getChunkList(hh));
+  if (ccjForce < 0 /* probe-cc-join */
+      || (ccjForce == 0 && !checkPolicyforRoot(s, thread, thresholdRatio))) {
+    ccj_on_skip(); /* probe-cc-join */
     HM_HierarchicalHeap heap = thread->hierarchicalHeap;
     uint32_t depth = heap->depth;
     size_t lastSurvived = heap->concurrentPack.bytesSurvivedLastCollection;
@@ -1252,6 +1260,7 @@ Bool HM_HH_registerCont(
 
   splitHeapForCC(s, thread);
   CC_initStack(s, HM_HH_getConcurrentPack(thread->hierarchicalHeap));
+  ccj_on_register(hh, ccjForce); /* probe-cc-join */
   assert(thread->hierarchicalHeap->subHeapForCC == hh);
 
   HM_assertChunkListInvariants(HM_HH_getChunkList(hh));
