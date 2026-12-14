@@ -80,7 +80,7 @@ bool CC_stack_data_push(GC_state s, CC_stack_data* stack, void* datum){
 }
 
 bool CC_stack_push(GC_state s, CC_stack* stack, void* datum) {
-  if (stack->allClosed) return FALSE;
+  if (__atomic_load_n(&(stack->allClosed), __ATOMIC_RELAXED)) return FALSE;
   return CC_stack_data_push(s, &(stack->stacks[s->procNumber]), datum);
 }
 
@@ -220,7 +220,7 @@ bool CC_stack_try_close(CC_stack* stack, HM_chunkList removed) {
 
     if (i == stack->numStacks) {
       // success! unlock everything and return.
-      stack->allClosed = TRUE;
+      __atomic_store_n(&(stack->allClosed), TRUE, __ATOMIC_RELAXED);
       for (size_t j = 0; j < i; j++) {
         pthread_mutex_unlock(&(stack->stacks[j].mutex));
       }

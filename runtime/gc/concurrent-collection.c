@@ -80,7 +80,9 @@ void CC_writeFreeChunkInfo(
 void CC_initStack(GC_state s, ConcurrentPackage cp) {
   // don't re-initialize
   if(cp->rootList!=NULL) {
-    assert(!cp->rootList->allClosed);
+    /* a closed list would refuse the barrier's pushes: roots lost */
+    if (__atomic_load_n(&(cp->rootList->allClosed), __ATOMIC_RELAXED))
+      DIE("CC_initStack: the heap's root list is closed");
     return;
   }
 
