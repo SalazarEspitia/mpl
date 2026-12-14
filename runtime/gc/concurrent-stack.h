@@ -31,6 +31,7 @@ void CC_stack_init(GC_state s, CC_stack* stack);
 
 bool CC_stack_push(GC_state s, CC_stack* stack, void* datum);
 
+void CC_stack_close_and_clear(GC_state s, CC_stack* stack);
 void CC_stack_free(GC_state s, CC_stack* stack);
 void CC_stack_clear(GC_state s, CC_stack* stack);
 

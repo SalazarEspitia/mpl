@@ -147,9 +147,23 @@ void CC_stack_data_free(GC_state s, CC_stack_data* stack) {
   HM_freeChunksInListWithInfo(s, &(stack->storage), NULL, BLOCK_FOR_FORGOTTEN_SET);
 }
 
+/* Closes every bag under its lock and frees what it holds: a push that
+ * reaches the stack later is refused. The stack itself stays (CC_stack_free). */
+void CC_stack_close_and_clear(GC_state s, CC_stack* stack) {
+  for (size_t i = 0; i < stack->numStacks; i++) {
+    pthread_mutex_lock(&(stack->stacks[i].mutex));
+    stack->stacks[i].isClosed = TRUE;
+    CC_stack_data_free(s, &(stack->stacks[i]));
+    pthread_mutex_unlock(&(stack->stacks[i].mutex));
+  }
+  __atomic_store_n(&(stack->allClosed), TRUE, __ATOMIC_RELAXED);
+}
+
+/* Only once no other processor can reach the stack. */
 void CC_stack_free(GC_state s, CC_stack* stack) {
   for (size_t i = 0; i < stack->numStacks; i++) {
     CC_stack_data_free(s, &(stack->stacks[i]));
+    pthread_mutex_destroy(&(stack->stacks[i].mutex));
   }
   free(stack->stacks);
   stack->stacks = NULL;

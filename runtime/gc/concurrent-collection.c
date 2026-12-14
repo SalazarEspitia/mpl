@@ -80,6 +80,7 @@ void CC_writeFreeChunkInfo(
 void CC_initStack(GC_state s, ConcurrentPackage cp) {
   // don't re-initialize
   if(cp->rootList!=NULL) {
+    assert(!cp->rootList->allClosed);
     return;
   }
 
@@ -104,11 +105,12 @@ void CC_clearStack(GC_state s, ConcurrentPackage cp) {
   }
 }
 
+/* Called as the heap is merged away. A write barrier on another processor
+ * (an entangled write) may still push to the list, so it is closed here and
+ * freed with the heap record, through EBR (freeUnionFind). */
 void CC_freeStack(GC_state s, ConcurrentPackage cp) {
   if(cp->rootList!=NULL) {
-    CC_stack_free(s, cp->rootList);
-    free(cp->rootList);
-    cp->rootList = NULL;
+    CC_stack_close_and_clear(s, cp->rootList);
   }
 }
 

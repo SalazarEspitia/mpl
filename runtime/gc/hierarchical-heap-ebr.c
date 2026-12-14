@@ -14,6 +14,11 @@ void HH_EBR_enterQuiescentState(GC_state s) {
 void freeUnionFind (GC_state s, void *ptr) {
   HM_UnionFindNode hufp = (HM_UnionFindNode)ptr;
   assert(hufp->payload != NULL);
+  CC_stack* rootList = HM_HH_getConcurrentPack(hufp->payload)->rootList;
+  if (NULL != rootList) {
+    CC_stack_free(s, rootList);
+    free(rootList);
+  }
   freeFixedSize(getHHAllocator(s), hufp->payload);
   freeFixedSize(getUFAllocator(s), hufp);
 }
