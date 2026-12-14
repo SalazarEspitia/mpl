@@ -841,7 +841,7 @@ void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
             HM_HH_getConcurrentPack(completed)->bytesSurvivedLastCollection);
       */
 
-      CC_freeStack(s, HM_HH_getConcurrentPack(completed));
+      CC_retireStack(s, HM_HH_getConcurrentPack(completed));
       linkInto(s, hh, completed);
       HM_appendChunkList(HM_HH_getChunkList(hh), HM_HH_getChunkList(completed));
       HM_appendRemSet(HM_HH_getRemSet(hh), HM_HH_getRemSet(completed));

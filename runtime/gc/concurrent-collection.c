@@ -80,6 +80,9 @@ void CC_writeFreeChunkInfo(
 void CC_initStack(GC_state s, ConcurrentPackage cp) {
   // don't re-initialize
   if(cp->rootList!=NULL) {
+    /* a closed list would refuse the barrier's pushes: roots lost */
+    if (__atomic_load_n(&(cp->rootList->allClosed), __ATOMIC_RELAXED))
+      DIE("CC_initStack: the heap's root list is closed");
     return;
   }
 
@@ -89,13 +92,15 @@ void CC_initStack(GC_state s, ConcurrentPackage cp) {
 }
 
 void CC_addToStack (GC_state s, ConcurrentPackage cp, pointer p) {
-  if(cp->rootList==NULL) {
+  /* one read: CC_retireStack may set it to NULL meanwhile */
+  CC_stack* list = __atomic_load_n(&(cp->rootList), __ATOMIC_RELAXED);
+  if(list==NULL) {
     // Its NULL because we won't collect this heap. so no need to snapshot
     return;
     // LOG(LM_HH_COLLECTION, LL_FORCE, "Concurrent Stack is not initialised\n");
     // CC_initStack(cp);
   }
-  CC_stack_push(s, cp->rootList, (void*)p);
+  CC_stack_push(s, list, (void*)p);
 }
 
 void CC_clearStack(GC_state s, ConcurrentPackage cp) {
@@ -104,11 +109,24 @@ void CC_clearStack(GC_state s, ConcurrentPackage cp) {
   }
 }
 
+/* For heaps no barrier pushes to (CC_UNREG). */
 void CC_freeStack(GC_state s, ConcurrentPackage cp) {
   if(cp->rootList!=NULL) {
     CC_stack_free(s, cp->rootList);
     free(cp->rootList);
     cp->rootList = NULL;
+  }
+}
+
+/* For a CC_DONE heap: a barrier on another processor (an entangled write)
+ * may still push to its list. Closed, so the push is refused; freed through
+ * the heap records' EBR, which covers that barrier. */
+void CC_retireStack(GC_state s, ConcurrentPackage cp) {
+  CC_stack* list = cp->rootList;
+  if (list != NULL) {
+    CC_stack_close_and_clear(s, list);
+    __atomic_store_n(&(cp->rootList), NULL, __ATOMIC_RELAXED);
+    HH_EBR_retireStack(s, list);
   }
 }
 
