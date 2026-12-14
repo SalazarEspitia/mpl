@@ -591,6 +591,11 @@ HM_HierarchicalHeap HM_HH_getHeapAtDepth(
   assert(NULL == hh || HM_HH_getDepth(hh) < depth);
 
   HM_HierarchicalHeap newhh = HM_HH_new(s, depth);
+#if ASSERT && defined(DETECT_ENTANGLEMENT)
+  { static int tacNH = 0; /* probe-tac (test only) */
+    if (__atomic_fetch_add(&tacNH, 1, __ATOMIC_RELAXED) < 40)
+      fprintf(stderr, "tac-newheap: proc %u depth %u\n", s->procNumber, depth); }
+#endif
   newhh->nextAncestor = hh;
   *cursor = newhh;
   return newhh;

@@ -62,6 +62,14 @@ void GC_HH_setDepth(GC_state s, pointer threadp, Word32 depth) {
   GC_thread thread = threadObjptrToStruct(s, pointerToObjptr(threadp, NULL));
 
   assert(thread != NULL);
+#if ASSERT && defined(DETECT_ENTANGLEMENT)
+  { static int tacSD = 0; /* probe-tac (test only) */
+    if (__atomic_fetch_add(&tacSD, 1, __ATOMIC_RELAXED) < 40)
+      fprintf(stderr, "tac-setdepth: proc %u depth %u -> %u chunk heap depth %d tid %016llx\n",
+        s->procNumber, thread->currentDepth, depth,
+        thread->currentChunk ? (int)HM_HH_getDepth(HM_getLevelHead(thread->currentChunk)) : -1,
+        (unsigned long long)thread->decheckState.bits); }
+#endif
   thread->currentDepth = depth;
   // printf("%s %d\n", "setting thread depth to ", depth);
   // printf("%s %d\n", "HH depth = ", thread->hierarchicalHeap->depth);

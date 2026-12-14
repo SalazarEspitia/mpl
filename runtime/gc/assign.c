@@ -225,6 +225,17 @@ void Assignable_writeBarrier(
   }
 
   HM_HierarchicalHeap srcHH = HM_getLevelHead(HM_getChunkOf(srcp));
+#if ASSERT && defined(DETECT_ENTANGLEMENT)
+  if (srcHH == dstHH && dstHH->depth >= 1
+      && getThreadCurrent(s)->currentDepth > dstHH->depth) { /* probe-tac (test only) */
+    static int tacIn = 0;
+    if (__atomic_fetch_add(&tacIn, 1, __ATOMIC_RELAXED) < 40)
+      fprintf(stderr, "tac-internal: proc %u thread depth %u tid %016llx dst %p := src %p, heap depth %u, src chunk tid %016llx\n",
+        s->procNumber, getThreadCurrent(s)->currentDepth,
+        (unsigned long long)getThreadCurrent(s)->decheckState.bits, (void*)dstp, (void*)srcp,
+        dstHH->depth, (unsigned long long)HM_getChunkOf(srcp)->decheckState.bits);
+  }
+#endif
   if (srcHH == dstHH) {
     /* internal pointers are always traced */
     return;
