@@ -54,6 +54,10 @@ static inline void entangledReadsSpinPause(void) {
 }
 
 void Assignable_initEntangledReads(GC_state s) {
+#ifndef DETECT_ENTANGLEMENT
+  /* Without detection no barrier opens the window and no collection waits. */
+  s->entangledReads = NULL;
+#else
   /* Aligned to the padding, so that no counter shares a cache line with
    * other data (128 bytes: Apple's line, two of x86-64's). */
   size_t bytes =
@@ -65,9 +69,11 @@ void Assignable_initEntangledReads(GC_state s) {
     DIE("could not allocate the entangled-read counters");
   memset(counters, 0, bytes);
   s->entangledReads = (size_t *)counters;
+#endif
 }
 
 void Assignable_waitForEntangledReads(GC_state s) {
+  assert(NULL != s->entangledReads);
   /* Pairs with the fence in enterEntangledRead: the stores that happen
    * before the collection (this processor's own; for a concurrent
    * collection, the owner's before the registration) are ordered before the
@@ -172,31 +178,23 @@ static inline objptr decheckInWindow(GC_state s, pointer dstp, objptr src)
  * c-chunk.h). A failed one takes the field's value just as a read does, so
  * it needs the window too, opened before the value is taken. The suspect bit
  * is still read after the compare-and-swap, as in Assignable_decheckObjptr.
- * So a failed compare-and-swap on a suspect's field opens the window, then
- * checks that the field still holds the value it returned, and tries again
- * if not. A failure checked this way is the same as one made at the check,
- * and the value it returns was in the field inside the window. (A retry that
- * succeeds returns x, which the caller already held.)
+ * So a failed one on a suspect's field reloads the field inside the window:
+ * if it still holds the value returned, the failure stands as if made there;
+ * if not, one more compare-and-swap inside the window, whose result stands.
+ * Once, not a loop: other tasks' stores could otherwise hold the window, and
+ * a collection, open.
  *
- * The ML code takes a result equal to x as "the swap was done". The value a
- * failed swap found can be an older address of x's object: a local
- * collection has forwarded the object to x and has not yet written x back
- * into this field (markAndAdd), and the caller's entangled read through the
- * read barrier followed the forwarding pointer. manage_entangled follows the
- * same forwarding pointer and turns the value found into x, so returning its
- * result would report a swap that was not done. The field does hold x's
- * object, so swap again, inside the window, expecting the address the field
- * holds. That swap stands: the first phase writes x back with a
- * compare-and-swap (writeBackField), which leaves a field that changed. If
- * it fails too, the field changed meanwhile (the write-back, or another
- * task's store): look at the new value the same way; it was taken inside
- * the window. The result equals x only if a swap was done. Each extra swap
- * follows a change of the field by another thread; with no other writer
- * there are at most two, over the older address and then over x. The older
- * address's memory is not reused for another object meanwhile: the
- * collection retires the chunks it moved such objects out of through EBR
- * (retireChunk), the guarantee the read barrier relies on when it follows a
- * forwarding pointer. */
+ * The ML code takes a result equal to x as "swapped". A failed swap can find
+ * an older address of x's object (forwarded by a local collection, not yet
+ * written back by markAndAdd); manage_entangled maps it to x, which would
+ * report a swap not done. So swap again, inside the window, expecting the
+ * address found. That swap stands: the collection writes x back with a
+ * compare-and-swap (writeBackField), which leaves a changed field alone. If
+ * the field changed meanwhile, check the new value the same way. This loop
+ * can't stop after one try, as x must mean swapped; it goes on only while
+ * other tasks keep storing x's object into the field, and with no other
+ * writer makes at most two more swaps. The older address stays valid under
+ * EBR (retireChunk). */
 objptr Assignable_casObjptr(
   GC_state s,
   objptr dst,
@@ -226,14 +224,11 @@ objptr Assignable_casObjptr(
   }
 
   enterEntangledRead(s);
-  while (__atomic_load_n(field, __ATOMIC_ACQUIRE) != res)
+  if (__atomic_load_n(field, __ATOMIC_ACQUIRE) != res)
   {
+    /* Taken after the fence, so inside the window. If it succeeds
+     * (res == x), checked below as above. */
     res = __sync_val_compare_and_swap(field, x, y);
-    if (res == x)
-    {
-      /* It succeeded this time; checked below as above. */
-      break;
-    }
   }
 
   objptr new_res = decheckInWindow(s, dstp, res);
