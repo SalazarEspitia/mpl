@@ -49,6 +49,20 @@ objptr Assignable_readBarrier(
     return ptr;
   }
   // HM_EBR_leaveQuiescentState(s);
+#if ASSERT && defined(DETECT_ENTANGLEMENT)
+  { /* probe-tac (test only): the first 60 checks of a suspect container */
+    static int tacReads = 0;
+    if (__atomic_fetch_add(&tacReads, 1, __ATOMIC_RELAXED) < 60) {
+      pointer pp = objptrToPointer(ptr, NULL);
+      fprintf(stderr, "tac-read: proc %u tid %016llx obj %p depth %u -> ptr %p depth %u chunk tid %016llx pin %d ud %u decheck %d\n",
+        s->procNumber, (unsigned long long)getThreadCurrent(s)->decheckState.bits,
+        (void*)objp, HM_HH_getDepth(objHH), (void*)pp,
+        HM_HH_getDepth(HM_getLevelHead(HM_getChunkOf(pp))),
+        (unsigned long long)HM_getChunkOf(pp)->decheckState.bits,
+        (int)pinType(getHeader(pp)), unpinDepthOfH(getHeader(pp)), (int)decheck(s, ptr));
+    }
+  }
+#endif
   if (!decheck(s, ptr))
   {
     assert (ES_contains(NULL, obj));
@@ -258,6 +272,14 @@ void Assignable_writeBarrier(
       }
 
       if (dd > 0 && !ES_contains(NULL, dst)) {
+#if ASSERT && defined(DETECT_ENTANGLEMENT)
+        { static int tacSus = 0; /* probe-tac (test only) */
+          if (__atomic_fetch_add(&tacSus, 1, __ATOMIC_RELAXED) < 40)
+            fprintf(stderr, "tac-suspect: proc %u tid %016llx dst %p depth %u := src %p depth %u chunk tid %016llx\n",
+              s->procNumber, (unsigned long long)getThreadCurrent(s)->decheckState.bits,
+              (void*)dstp, dd, (void*)srcp, srcHH->depth,
+              (unsigned long long)HM_getChunkOf(srcp)->decheckState.bits); }
+#endif
         HM_HierarchicalHeap dhh = HM_HH_getHeapAtDepth(s, getThreadCurrent(s), dd);
         ES_add(s, HM_HH_getSuspects(dhh), dst);
       }
