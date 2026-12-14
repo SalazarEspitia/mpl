@@ -1056,8 +1056,9 @@ objptr relocateObject(
   pointer p = objptrToPointer(op, NULL);
   assert(!hasFwdPtr(p));
   assert(HM_HH_isLevelHead(tgtHeap));
-  /* in the concurrent phase a reader may pin p at the same time; the CAS
-   * below checks that the header is still this one */
+  /* in the concurrent phase a reader may pin p at the same time; the copy
+   * path's CAS checks the header again; the chunk move has none (the object
+   * stays in place) */
   GC_header header = getHeaderRelaxed(p);
   assert (!isFwdHeader(header));
 
