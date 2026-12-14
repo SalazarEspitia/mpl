@@ -845,7 +845,7 @@ void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
       */
 
       ccj_on_free(HM_HH_getConcurrentPack(completed)); /* probe-cc-join */
-      CC_freeStack(s, HM_HH_getConcurrentPack(completed));
+      CC_retireStack(s, HM_HH_getConcurrentPack(completed));
       linkInto(s, hh, completed);
       HM_appendChunkList(HM_HH_getChunkList(hh), HM_HH_getChunkList(completed));
       HM_appendRemSet(HM_HH_getRemSet(hh), HM_HH_getRemSet(completed));
