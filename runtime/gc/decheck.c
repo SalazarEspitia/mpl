@@ -338,9 +338,9 @@ void traverseAndCheck(
   pointer p = objptrToPointer (op, NULL);
   if (pinType(header) != PIN_ANY) { /* probe-tac (test only) */
     HM_HierarchicalHeap ohh = HM_getLevelHead(HM_getChunkOf(p));
-    fprintf(stderr, "tac-probe: from %s pin %d unpinDepth %u objDepth %u thread depth %u"
+    fprintf(stderr, "tac-probe: %p from %s pin %d unpinDepth %u objDepth %u thread depth %u"
       " heap ccstate %d fwd %d mutable %d required %d\n",
-      rawArgs == NULL ? "barrier" : "recursion", (int)pinType(header),
+      (void*)p, rawArgs == NULL ? "barrier" : "recursion", (int)pinType(header),
       unpinDepthOfH(header), HM_HH_getDepth(ohh), getThreadCurrent(s)->currentDepth,
       (int)HM_HH_getConcurrentPack(ohh)->ccstate, (int)isFwdHeader(header),
       (int)isMutableH(s, header), rawArgs == NULL ? -1 : (int)*(uint32_t*)rawArgs);

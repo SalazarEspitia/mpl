@@ -122,6 +122,10 @@ objptr pinObjectInfo(
         *headerChange = true;
         bool didPinChange = (nt != pinType(header));
         *pinChange = didPinChange;
+#if ASSERT
+        if (nt == PIN_ANY && didPinChange) /* probe-tac (test only) */
+          fprintf(stderr, "tac-pin: %p ud %u proc %u\n", (void*)p, newUnpinDepth, s->procNumber);
+#endif
         if (nt == PIN_ANY && didPinChange) {
           size_t sz = objectSize(s, p);
           s->cumulativeStatistics->bytesPinnedEntangled += sz;
@@ -142,6 +146,11 @@ objptr pinObjectInfo(
 
 void unpinObject(objptr op) {
   pointer p = objptrToPointer(op, NULL);
+#if ASSERT
+  if (pinType(getHeader(p)) != PIN_NONE) /* probe-tac (test only) */
+    fprintf(stderr, "tac-unpin: %p pin %d ud %u by unpinObject\n",
+      (void*)p, (int)pinType(getHeader(p)), unpinDepthOfH(getHeader(p)));
+#endif
 
   GC_header newHeader =
       getHeader(p)
@@ -171,7 +180,7 @@ uint32_t unpinDepthOf(objptr op) {
   return d;
 }
 
-bool tryUnpinWithDepth(objptr op, uint32_t opDepth) {
+bool tryUnpinWithDepthAt(objptr op, uint32_t opDepth, const char *file, int line) {
 
   pointer p = objptrToPointer(op, NULL);
   GC_header header = getHeader(p);
@@ -183,7 +192,13 @@ bool tryUnpinWithDepth(objptr op, uint32_t opDepth) {
       & (~UNPIN_DEPTH_MASK)  // clear counter bits
       & (~PIN_MASK);         // clear mark bit
 
-    return __sync_bool_compare_and_swap(getHeaderp(p), header, newHeader);
+    bool ok = __sync_bool_compare_and_swap(getHeaderp(p), header, newHeader);
+#if ASSERT
+    if (ok && pinType(header) != PIN_NONE) /* probe-tac (test only) */
+      fprintf(stderr, "tac-unpin: %p pin %d ud %u opDepth %u at %s:%d\n",
+        (void*)p, (int)pinType(header), d, opDepth, file, line);
+#endif
+    return ok;
   }
   return false;
 }

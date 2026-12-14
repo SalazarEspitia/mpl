@@ -69,7 +69,8 @@ uint32_t unpinDepthOfH(GC_header header);
  * concurrently, we want to make sure we use the logic in this function.
  * If unpin is successful, then it returns true. Otherwise, false.
  */
-bool tryUnpinWithDepth(objptr op, uint32_t opDepth);
+bool tryUnpinWithDepthAt(objptr op, uint32_t opDepth, const char *file, int line);
+#define tryUnpinWithDepth(op, d) tryUnpinWithDepthAt((op), (d), __FILE__, __LINE__) /* probe-tac */
 // bool tryPinDec(objptr op, uint32_t opDepth);
 
 #endif
