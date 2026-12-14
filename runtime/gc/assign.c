@@ -145,11 +145,11 @@ void Assignable_writeBarrier(
   if (dstHH->depth >= 1 && isObjptr(readVal) && s->wsQueueTop!=BOGUS_OBJPTR) {
     pointer currp = objptrToPointer(readVal, NULL);
     HM_HierarchicalHeap currHH = HM_getLevelHead(HM_getChunkOf(currp));
-    /* Relaxed: any value written concurrently gives a sequentially
-     * possible answer. */
+    /* Acquire: CC_REG publishes the CC's rootList, which
+     * HM_HH_addRootForCollector reads. */
     if (currHH->depth == dstHH->depth
         && __atomic_load_n(&(HM_HH_getConcurrentPack(currHH)->ccstate),
-                           __ATOMIC_RELAXED) != CC_UNREG
+                           __ATOMIC_ACQUIRE) != CC_UNREG
         && !CC_isPointerMarked(currp))
     {
       HM_HH_addRootForCollector(s, currHH, currp);
