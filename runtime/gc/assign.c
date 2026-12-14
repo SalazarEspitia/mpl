@@ -162,11 +162,11 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
  * c-chunk.h). A failed one takes the field's value just as a read does, so
  * it needs the window too, opened before the value is taken. The suspect bit
  * is still read after the compare-and-swap, as in Assignable_decheckObjptr.
- * So a failed compare-and-swap on a suspect's field opens the window, then
- * checks that the field still holds the value it returned, and tries again
- * if not. A failure checked this way is the same as one made at the check,
- * and the value it returns was in the field inside the window. (A retry that
- * succeeds returns x, which the caller already held.) */
+ * So a failed one on a suspect's field reloads the field inside the window:
+ * if it still holds the value returned, the failure stands as if made there;
+ * if not, one more compare-and-swap inside the window, whose result stands.
+ * Once, not a loop: other tasks' stores could otherwise hold the window, and
+ * a collection, open. */
 objptr Assignable_casObjptr(
   GC_state s,
   objptr dst,
@@ -190,14 +190,11 @@ objptr Assignable_casObjptr(
   }
 
   enterEntangledRead(s);
-  while (__atomic_load_n(field, __ATOMIC_ACQUIRE) != res)
+  if (__atomic_load_n(field, __ATOMIC_ACQUIRE) != res)
   {
+    /* Taken after the fence, so inside the window. If it succeeds
+     * (res == x), checked below as above. */
     res = __sync_val_compare_and_swap(field, x, y);
-    if (res == x)
-    {
-      /* It succeeded this time; checked below as above. */
-      break;
-    }
   }
 
   objptr new_res = res;
