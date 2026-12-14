@@ -752,6 +752,7 @@ void HM_HHC_collectLocal(GC_state s, uint32_t desiredScope)
 
     hhTail = nextAncestor;
   }
+  probeLhAfterRetire(s); /* probe-lh-race */
 
   HM_EBR_leaveQuiescentState(s);
   // HM_EBR_enterQuiescentState(s);

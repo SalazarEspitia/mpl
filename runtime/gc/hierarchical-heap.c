@@ -406,6 +406,7 @@ void HM_HH_promoteChunks(
       /* don't need the snapshot for this heap now. */
       CC_freeStack(s, HM_HH_getConcurrentPack(hh));
       linkCCChains(s, parent, hh);
+      probeLhBeforeLink(hh); /* probe-lh-race */
       linkInto(s, parent, hh);
 
       HM_appendChunkList(HM_HH_getChunkList(parent), HM_HH_getChunkList(hh));

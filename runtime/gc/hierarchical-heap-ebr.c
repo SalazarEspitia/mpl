@@ -13,6 +13,7 @@ void HH_EBR_enterQuiescentState(GC_state s) {
 
 void freeUnionFind (GC_state s, void *ptr) {
   HM_UnionFindNode hufp = (HM_UnionFindNode)ptr;
+  probeLhOnFree(hufp); /* probe-lh-race */
   assert(hufp->payload != NULL);
   freeFixedSize(getHHAllocator(s), hufp->payload);
   freeFixedSize(getUFAllocator(s), hufp);

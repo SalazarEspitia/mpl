@@ -520,6 +520,163 @@ HM_HierarchicalHeap HM_getLevelHead(HM_chunk chunk) {
   return cursor->payload;
 }
 
+/* probe-lh-race: TEST ONLY, not for merging. With MPL_LH_RACE set:
+ * A, the first path compression that would store into a chunk of a heap
+ * deeper than its own thread (reached by entanglement), parks before its
+ * store; B, the owner, waits at its next join of a heap with dependants until
+ * A is parked; B's next local collection that keeps the chunk releases A
+ * after retiring the dependants, waits for A's store and reports the
+ * chunk's levelHead before and after it. See tests/lh-race. */
+enum { LH_IDLE, LH_CLAIMED, LH_PARKED, LH_RELEASED, LH_STORED, LH_OFF = 9 };
+static int probeLhOn = -1;
+static int probeLhState = LH_IDLE;
+static HM_chunk probeLhChunk;
+static HM_UnionFindNode probeLhStart, probeLhCursor, probeLhWatch;
+static int32_t probeLhProc = -1;
+
+static bool probeLhEnabled(void) {
+  int on = __atomic_load_n(&probeLhOn, __ATOMIC_RELAXED);
+  if (on < 0) {
+    on = (NULL != getenv("MPL_LH_RACE"));
+    __atomic_store_n(&probeLhOn, on, __ATOMIC_RELAXED);
+  }
+  return on;
+}
+
+static int probeLhGet(void) {
+  return __atomic_load_n(&probeLhState, __ATOMIC_SEQ_CST);
+}
+
+static bool probeLhCas(int from, int to) {
+  return __atomic_compare_exchange_n(&probeLhState, &from, to, false,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
+/* Wait until the state reaches v (not LH_OFF); false after 20 s. */
+static bool probeLhAwait(int v) {
+  time_t t0 = time(NULL);
+  int st;
+  while ((st = probeLhGet()) < v) {
+    if (time(NULL) - t0 > 20)
+      return false;
+    sched_yield();
+  }
+  return st != LH_OFF;
+}
+
+/* A, before the store. True if parked and released. */
+static bool probeLhBeforeStore(HM_chunk chunk, HM_UnionFindNode start,
+                               HM_UnionFindNode cursor) {
+  if (cursor == start || !probeLhEnabled() || probeLhGet() != LH_IDLE)
+    return false;
+  GC_state s = pthread_getspecific(gcstate_key);
+  if (NULL == s)
+    return false;
+  uint32_t d = HM_HH_getDepth(cursor->payload);
+  if (d <= getThreadCurrent(s)->currentDepth)
+    return false;
+  if (!probeLhCas(LH_IDLE, LH_CLAIMED))
+    return false;
+  probeLhChunk = chunk;
+  probeLhStart = start;
+  probeLhCursor = cursor;
+  probeLhProc = s->procNumber;
+  fprintf(stderr,
+          "lh-race: A (proc %d, depth %u) parked before its store: chunk %p, "
+          "start %p, cursor %p (root of depth %u)\n",
+          s->procNumber, getThreadCurrent(s)->currentDepth, (void*)chunk,
+          (void*)start, (void*)cursor, d);
+  __atomic_store_n(&probeLhState, LH_PARKED, __ATOMIC_SEQ_CST);
+  if (probeLhAwait(LH_RELEASED))
+    return true;
+  if (probeLhCas(LH_PARKED, LH_OFF)) {
+    fprintf(stderr, "lh-race: A timed out: no collection of the owner kept "
+                    "the chunk (window not reached)\n");
+    return false;
+  }
+  return LH_RELEASED == probeLhGet();
+}
+
+/* A, after the store (or the failed CAS). */
+static void probeLhAfterStore(HM_chunk chunk) {
+  fprintf(stderr, "lh-race: A done: chunk %p levelHead now %p\n",
+          (void*)chunk,
+          (void*)__atomic_load_n(&(chunk->levelHead), __ATOMIC_SEQ_CST));
+  __atomic_store_n(&probeLhState, LH_STORED, __ATOMIC_SEQ_CST);
+}
+
+/* B, at a join that links leaf hh into its parent. */
+static void probeLhBeforeLink(HM_HierarchicalHeap hh) {
+  if (!probeLhEnabled() || probeLhGet() != LH_IDLE || 0 == hh->numDependants)
+    return;
+  fprintf(stderr, "lh-race: B waits to join depth %u (%zu dependants) "
+                  "until A is parked\n",
+          HM_HH_getDepth(hh), hh->numDependants);
+  if (probeLhAwait(LH_PARKED))
+    return;
+  if (probeLhCas(LH_IDLE, LH_OFF))
+    fprintf(stderr, "lh-race: B timed out: A never parked (window not "
+                    "reached)\n");
+}
+
+/* Is node in one of this processor's HH EBR limbo bags? */
+static bool probeLhRetiredHere(GC_state s, HM_UnionFindNode node) {
+  struct EBR_local *l = &(s->hhEBR->local[s->procNumber]);
+  for (int i = 0; i < 3; i++) {
+    for (HM_chunk c = HM_getChunkListFirstChunk(&(l->limboBags[i]));
+         NULL != c;
+         c = c->nextChunk) {
+      for (pointer p = HM_getChunkStart(c); p < HM_getChunkFrontier(c);
+           p += sizeof(void*)) {
+        if (*(void**)p == (void*)node)
+          return true;
+      }
+    }
+  }
+  return false;
+}
+
+/* B, in a local collection, after the dependants are retired. */
+static void probeLhAfterRetire(GC_state s) {
+  if (!probeLhEnabled() || probeLhGet() != LH_PARKED)
+    return;
+  HM_chunk c = probeLhChunk;
+  if (s->procNumber == probeLhProc || !c->pinnedDuringCollection)
+    return;
+  HM_UnionFindNode before = __atomic_load_n(&(c->levelHead), __ATOMIC_SEQ_CST);
+  fprintf(stderr,
+          "lh-race: B (proc %d) kept chunk %p with levelHead %p; A's cursor "
+          "%p retired by this collection: %s; releasing A\n",
+          s->procNumber, (void*)c, (void*)before, (void*)probeLhCursor,
+          probeLhRetiredHere(s, probeLhCursor) ? "yes" : "no");
+  __atomic_store_n(&probeLhWatch, probeLhCursor, __ATOMIC_SEQ_CST);
+  if (!probeLhCas(LH_PARKED, LH_RELEASED))
+    return;
+  if (!probeLhAwait(LH_STORED)) {
+    fprintf(stderr, "lh-race: B timed out waiting for A's store\n");
+    return;
+  }
+  HM_UnionFindNode after = __atomic_load_n(&(c->levelHead), __ATOMIC_SEQ_CST);
+  if (after == before)
+    fprintf(stderr, "lh-race: RESULT OK: levelHead still %p\n", (void*)after);
+  else
+    fprintf(stderr, "lh-race: RESULT STALE: levelHead %p (retired), was %p\n",
+            (void*)after, (void*)before);
+}
+
+/* EBR is freeing node: does the chunk still name it? */
+static void probeLhOnFree(HM_UnionFindNode node) {
+  if (!probeLhEnabled()
+      || node != __atomic_load_n(&probeLhWatch, __ATOMIC_SEQ_CST))
+    return;
+  HM_UnionFindNode lh =
+    __atomic_load_n(&(probeLhChunk->levelHead), __ATOMIC_SEQ_CST);
+  fprintf(stderr, "lh-race: FREED node %p; chunk %p levelHead %p: %s\n",
+          (void*)node, (void*)probeLhChunk, (void*)lh,
+          lh == node ? "DANGLING" : "ok");
+  __atomic_store_n(&probeLhWatch, NULL, __ATOMIC_SEQ_CST);
+}
+
 /* Path splitting (Jayanti and Tarjan): point each node at its grandparent
  * with a CAS. A two-pass "find root, then repoint" can create a cycle when
  * another processor links the root meanwhile (linkInto). See #227. */
@@ -550,12 +707,14 @@ HM_HierarchicalHeap HM_getLevelHeadPathCompress(HM_chunk chunk) {
       memory_order_release, memory_order_relaxed);
     cursor = parent;
   }
+  bool probeLh = probeLhBeforeStore(chunk, start, cursor); /* probe-lh-race */
 
   /* Relaxed: a stale store leaves a node on the path to the same root. */
   if (cursor != start) {
     __atomic_store_n(&(chunk->levelHead), cursor, __ATOMIC_RELAXED);
   }
 
+  if (probeLh) probeLhAfterStore(chunk); /* probe-lh-race */
   assert(NULL != cursor->payload);
   return cursor->payload;
 }
