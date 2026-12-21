@@ -190,6 +190,7 @@ static inline void rememberMarked(
 // TODO: replace with HM_unlinkChunkPreserveLevelHead (see chunk.c)
 void CC_HM_unlinkChunk(HM_chunkList list, HM_chunk chunk) {
   // assert(chunkIsInList(chunk, list));
+  CR_logCCUnlink(list, chunk); /* probe-chunk-ring */
 
   if (NULL == chunk->prevChunk) {
     assert(list->firstChunk == chunk);

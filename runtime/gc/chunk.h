@@ -314,6 +314,7 @@ struct HM_HierarchicalHeap* HM_getLevelHeadPathCompress(HM_chunk chunk);
 bool listContainsChunk(HM_chunkList list, HM_chunk theChunk);
 
 void HM_assertChunkListInvariants(HM_chunkList list);
+void CR_logCCUnlink(HM_chunkList list, HM_chunk chunk); /* probe-chunk-ring */
 
 #endif /* MLTON_GC_INTERNAL_FUNCS */
 

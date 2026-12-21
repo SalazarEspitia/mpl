@@ -7,6 +7,148 @@
 
 #include "chunk.h"
 
+/* probe-chunk-ring: TEST ONLY, not for merging. Debug runtime only (ASSERT).
+ * Logs every chunk-list splice (append, prepend, append of a list, unlink,
+ * the CC's unlink) with its thread and caller, in a log of CR_LOG entries;
+ * flags a splice of a chunk that is still linked; and, when
+ * HM_assertChunkListInvariants finds that a list's links make a ring (the
+ * walk that never ended in the `same` hang), prints the ring, the logged
+ * splices that touched it or its list, and its own stack, then aborts. */
+#if ASSERT
+#include <execinfo.h>
+#include <dlfcn.h>
+enum { CR_APPEND, CR_PREPEND, CR_APPENDLIST, CR_UNLINK, CR_CCUNLINK };
+static const char *cr_names[] = {"append", "prepend", "appendList", "unlink", "ccUnlink"};
+#define CR_LOG (1u << 18)
+#define CR_FRAMES 6
+struct cr_entry {
+  uint64_t seq;
+  void *list, *chunk, *a, *b, *c, *d;
+  int op, tid, nframes;
+  void *frames[CR_FRAMES];
+};
+static struct cr_entry cr_log[CR_LOG];
+static uint64_t cr_seq = 0;
+static int cr_ntid = 0;
+static __thread int cr_tid = -1;
+static int cr_flags = 0;
+static int cr_reported = 0;
+
+static int cr_thread(void) {
+  if (cr_tid < 0) cr_tid = __atomic_fetch_add(&cr_ntid, 1, __ATOMIC_SEQ_CST);
+  return cr_tid;
+}
+
+static void cr_frame(void *addr) {
+  Dl_info info;
+  if (dladdr(addr, &info) && info.dli_fbase)
+    fprintf(stderr, " %p(+0x%lx %s)", addr,
+            (unsigned long)((char*)addr - (char*)info.dli_fbase),
+            info.dli_sname ? info.dli_sname : "?");
+  else
+    fprintf(stderr, " %p", addr);
+}
+
+/* a, b: the chunk's prev and next before the splice; c, d: list's first and
+ * last before (for appendList: list2's first and last). */
+static void cr_record(int op, void *list, HM_chunk chunk, void *a, void *b,
+                      void *c, void *d) {
+  uint64_t seq = __atomic_fetch_add(&cr_seq, 1, __ATOMIC_SEQ_CST) + 1;
+  struct cr_entry *e = &cr_log[seq % CR_LOG];
+  __atomic_store_n(&e->seq, 0, __ATOMIC_RELAXED);
+  e->list = list; e->chunk = chunk; e->a = a; e->b = b; e->c = c; e->d = d;
+  e->op = op; e->tid = cr_thread();
+  e->nframes = backtrace(e->frames, CR_FRAMES);
+  __atomic_store_n(&e->seq, seq, __ATOMIC_RELEASE);
+}
+
+static void cr_flag(const char *what, void *list, HM_chunk chunk, void *x) {
+  int n = __atomic_fetch_add(&cr_flags, 1, __ATOMIC_SEQ_CST);
+  if (n >= 20) return;
+  fprintf(stderr, "chunk-ring: FLAG %s: thread %d list %p chunk %p prev %p next %p other %p; at",
+          what, cr_thread(), list, (void*)chunk,
+          chunk ? (void*)chunk->prevChunk : NULL,
+          chunk ? (void*)chunk->nextChunk : NULL, x);
+  void *fr[12]; int k = backtrace(fr, 12);
+  for (int i = 1; i < k; i++) cr_frame(fr[i]);
+  fprintf(stderr, "\n");
+}
+
+static bool cr_mentions(struct cr_entry *e, void **ring, size_t n, void *list) {
+  if (e->list == list) return TRUE;
+  for (size_t i = 0; i < n; i++) {
+    void *r = ring[i];
+    if (e->chunk == r || e->a == r || e->b == r || e->c == r || e->d == r)
+      return TRUE;
+  }
+  return FALSE;
+}
+
+static void cr_ring_report(HM_chunkList list, HM_chunk meet) {
+  int expect = 0;
+  if (!__atomic_compare_exchange_n(&cr_reported, &expect, 1, FALSE,
+                                   __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+    for (;;) sleep(1);  /* another thread is reporting; it aborts */
+  }
+  enum { MAXR = 4096 };
+  static void *ring[MAXR];
+  size_t n = 0;
+  HM_chunk c = meet;
+  do { ring[n++] = c; c = c->nextChunk; } while (c != meet && n < MAXR);
+  size_t tail = 0;
+  for (c = list->firstChunk; c != NULL && tail < 100000; c = c->nextChunk, tail++) {
+    bool on = FALSE;
+    for (size_t i = 0; i < n; i++) if (ring[i] == c) { on = TRUE; break; }
+    if (on) break;
+  }
+  bool lastOn = FALSE;
+  for (size_t i = 0; i < n; i++) if (ring[i] == list->lastChunk) lastOn = TRUE;
+  fprintf(stderr,
+    "chunk-ring: RING in list %p (first %p last %p, last %s the ring): %zu chunks on the ring, "
+    "%zu before it; seen by thread %d, %lu splices logged\n",
+    (void*)list, (void*)list->firstChunk, (void*)list->lastChunk,
+    lastOn ? "on" : "not on", n, tail, cr_thread(),
+    (unsigned long)__atomic_load_n(&cr_seq, __ATOMIC_SEQ_CST));
+  for (size_t i = 0; i < n && i < 64; i++) {
+    HM_chunk r = ring[i];
+    fprintf(stderr, "chunk-ring:   ring[%zu] %p prev %p next %p levelHead %p used %zu multi %d\n",
+            i, (void*)r, (void*)r->prevChunk, (void*)r->nextChunk,
+            (void*)r->levelHead, (size_t)(r->frontier - HM_getChunkStart(r)),
+            (int)r->mightContainMultipleObjects);
+  }
+  fprintf(stderr, "chunk-ring: own stack:");
+  void *fr[16]; int k = backtrace(fr, 16);
+  for (int i = 0; i < k; i++) cr_frame(fr[i]);
+  fprintf(stderr, "\n");
+  uint64_t top = __atomic_load_n(&cr_seq, __ATOMIC_SEQ_CST);
+  uint64_t lo = top > CR_LOG ? top - CR_LOG + 1 : 1;
+  int printed = 0;
+  for (uint64_t q = lo; q <= top; q++) {
+    struct cr_entry *e = &cr_log[q % CR_LOG];
+    if (__atomic_load_n(&e->seq, __ATOMIC_ACQUIRE) != q) continue;
+    if (!cr_mentions(e, ring, n, list)) continue;
+    if (++printed > 400) { fprintf(stderr, "chunk-ring: (more entries cut)\n"); break; }
+    fprintf(stderr, "chunk-ring: #%lu (%lu back) t%d %s list %p chunk %p a %p b %p c %p d %p;",
+            (unsigned long)q, (unsigned long)(top - q), e->tid, cr_names[e->op],
+            e->list, e->chunk, e->a, e->b, e->c, e->d);
+    for (int i = 1; i < e->nframes; i++) cr_frame(e->frames[i]);
+    fprintf(stderr, "\n");
+  }
+  fprintf(stderr, "chunk-ring: end of report\n");
+  fflush(stderr);
+  abort();
+}
+
+void CR_logCCUnlink(HM_chunkList list, HM_chunk chunk) {
+  cr_record(CR_CCUNLINK, list, chunk, chunk->prevChunk, chunk->nextChunk,
+            list->firstChunk, list->lastChunk);
+}
+#else
+void CR_logCCUnlink(HM_chunkList list, HM_chunk chunk) {
+  ((void)list); ((void)chunk);
+}
+#endif /* ASSERT: probe-chunk-ring */
+
 /******************************/
 /* Static Function Prototypes */
 /******************************/
@@ -58,6 +200,13 @@ void HM_configChunks(GC_state s) {
 }
 
 void HM_prependChunk(HM_chunkList list, HM_chunk chunk) {
+#if ASSERT /* probe-chunk-ring */
+  cr_record(CR_PREPEND, list, chunk, chunk->prevChunk, chunk->nextChunk,
+            list->firstChunk, list->lastChunk);
+  if (chunk->prevChunk || chunk->nextChunk
+      || chunk == list->firstChunk || chunk == list->lastChunk)
+    cr_flag("prepend of a linked chunk", list, chunk, list->firstChunk);
+#endif
   chunk->nextChunk = list->firstChunk;
   if (list->firstChunk != NULL) {
     list->firstChunk->prevChunk = chunk;
@@ -71,6 +220,13 @@ void HM_prependChunk(HM_chunkList list, HM_chunk chunk) {
 }
 
 void HM_appendChunk(HM_chunkList list, HM_chunk chunk) {
+#if ASSERT /* probe-chunk-ring */
+  cr_record(CR_APPEND, list, chunk, chunk->prevChunk, chunk->nextChunk,
+            list->firstChunk, list->lastChunk);
+  if (chunk->prevChunk || chunk->nextChunk
+      || chunk == list->firstChunk || chunk == list->lastChunk)
+    cr_flag("append of a linked chunk", list, chunk, list->lastChunk);
+#endif
   chunk->prevChunk = list->lastChunk;
   if (list->lastChunk != NULL) {
     list->lastChunk->nextChunk = chunk;
@@ -275,6 +431,10 @@ void HM_initChunkList(HM_chunkList list) {
 
 void unlinkChunk_(HM_chunkList list, HM_chunk chunk, bool preserveLevelHead)
 {
+#if ASSERT /* probe-chunk-ring */
+  cr_record(CR_UNLINK, list, chunk, chunk->prevChunk, chunk->nextChunk,
+            list->firstChunk, list->lastChunk);
+#endif
 
 // #if ASSERT
 //   HM_assertChunkListInvariants(list);
@@ -570,6 +730,21 @@ void HM_appendChunkList(HM_chunkList list1, HM_chunkList list2) {
     return;
   }
 
+#if ASSERT /* probe-chunk-ring */
+  cr_record(CR_APPENDLIST, list1, list1->lastChunk, list2,
+            list2->firstChunk ? (void*)list2->firstChunk->prevChunk : NULL,
+            list2->firstChunk, list2->lastChunk);
+  if (list1 == list2)
+    cr_flag("append of a list to itself", list1, NULL, list2);
+  else if (list2->firstChunk != NULL
+           && (list2->firstChunk->prevChunk != NULL
+               || list2->firstChunk == list1->firstChunk
+               || list2->firstChunk == list1->lastChunk
+               || list2->lastChunk == NULL
+               || list2->lastChunk->nextChunk != NULL))
+    cr_flag("append of a list whose ends are linked", list1, list2->firstChunk, list2);
+#endif
+
   if (list1->lastChunk == NULL) {
     assert(list1->firstChunk == NULL);
     list1->firstChunk = list2->firstChunk;
@@ -634,6 +809,8 @@ void HM_assertChunkListInvariants(HM_chunkList chunkList) {
   // size_t size = 0;
   // size_t usedSize = 0;
   HM_chunk chunk = chunkList->firstChunk;
+  HM_chunk crTortoise = chunk;  /* probe-chunk-ring: Brent's cycle test */
+  size_t crPower = 1, crLam = 0;
   while (NULL != chunk) {
     assert(HM_getChunkStart(chunk) <= chunk->frontier);
     assert(chunk->frontier <= chunk->limit);
@@ -644,6 +821,8 @@ void HM_assertChunkListInvariants(HM_chunkList chunkList) {
     }
     assert(chunk->nextChunk->prevChunk == chunk);
     chunk = chunk->nextChunk;
+    if (chunk == crTortoise) cr_ring_report(chunkList, chunk); /* probe-chunk-ring */
+    if (++crLam == crPower) { crTortoise = chunk; crPower *= 2; crLam = 0; }
   }
   assert(chunkList->lastChunk == chunk);
   // assert(chunkList->size == size);
