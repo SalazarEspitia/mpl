@@ -229,8 +229,8 @@ void Assignable_writeBarrier(
  * barriered update (ssa2-to-rssa.fun). The barrier sets dst's suspect bit
  * or finds it set; the release store keeps that before the store, so the
  * read barrier's fast path (an acquire load of the field) then sees the
- * bit. A compare-and-swap calls Assignable_writeBarrier instead: its swap
- * is a full barrier. */
+ * bit. A compare-and-swap calls Assignable_writeBarrier instead: its swap's
+ * store is a release. */
 void Assignable_writeBarrierStore(
   GC_state s,
   objptr dst,
