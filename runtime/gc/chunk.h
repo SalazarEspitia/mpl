@@ -315,6 +315,7 @@ bool listContainsChunk(HM_chunkList list, HM_chunk theChunk);
 
 void HM_assertChunkListInvariants(HM_chunkList list);
 void CR_logCCUnlink(HM_chunkList list, HM_chunk chunk); /* probe-chunk-ring */
+void CR_noteHandlerEntry(void); /* probe-chunk-ring */
 
 #endif /* MLTON_GC_INTERNAL_FUNCS */
 

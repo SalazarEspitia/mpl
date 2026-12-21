@@ -328,6 +328,7 @@ pointer GC_handlerEnterHeapOfThread(GC_state s, objptr threadp) {
   s->limit = s->limitPlusSlop - GC_HEAP_LIMIT_SLOP;
 
   s->savedThreadDuringSignalHandler = threadp;
+  CR_noteHandlerEntry(); /* probe-chunk-ring */
 
   HM_ensureHierarchicalHeapAssurances(
     s,

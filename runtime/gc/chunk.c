@@ -143,7 +143,37 @@ void CR_logCCUnlink(HM_chunkList list, HM_chunk chunk) {
   cr_record(CR_CCUNLINK, list, chunk, chunk->prevChunk, chunk->nextChunk,
             list->firstChunk, list->lastChunk);
 }
+
+/* How much the debug walk does: calls of HM_assertChunkListInvariants, the
+ * chunks they step over, the longest list, and the signal handler's entries
+ * into a thread's heap (each makes two rounds of walks). Printed at exit. */
+static unsigned long cr_walkCalls = 0, cr_walkChunks = 0, cr_walkMax = 0;
+static unsigned long cr_handlerEntries = 0;
+static int cr_walkRegistered = 0;
+static void cr_walk_report(void) {
+  fprintf(stderr, "chunk-ring: walks %lu chunks %lu longest %lu handler-entries %lu\n",
+          __atomic_load_n(&cr_walkCalls, __ATOMIC_SEQ_CST),
+          __atomic_load_n(&cr_walkChunks, __ATOMIC_SEQ_CST),
+          __atomic_load_n(&cr_walkMax, __ATOMIC_SEQ_CST),
+          __atomic_load_n(&cr_handlerEntries, __ATOMIC_SEQ_CST));
+}
+static void cr_walk_note(unsigned long steps) {
+  int expect = 0;
+  if (__atomic_compare_exchange_n(&cr_walkRegistered, &expect, 1, FALSE,
+                                  __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+    atexit(cr_walk_report);
+  __atomic_fetch_add(&cr_walkCalls, 1, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&cr_walkChunks, steps, __ATOMIC_RELAXED);
+  unsigned long m = __atomic_load_n(&cr_walkMax, __ATOMIC_RELAXED);
+  while (steps > m
+         && !__atomic_compare_exchange_n(&cr_walkMax, &m, steps, FALSE,
+                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED)) { }
+}
+void CR_noteHandlerEntry(void) {
+  __atomic_fetch_add(&cr_handlerEntries, 1, __ATOMIC_RELAXED);
+}
 #else
+void CR_noteHandlerEntry(void) { }
 void CR_logCCUnlink(HM_chunkList list, HM_chunk chunk) {
   ((void)list); ((void)chunk);
 }
@@ -811,7 +841,9 @@ void HM_assertChunkListInvariants(HM_chunkList chunkList) {
   HM_chunk chunk = chunkList->firstChunk;
   HM_chunk crTortoise = chunk;  /* probe-chunk-ring: Brent's cycle test */
   size_t crPower = 1, crLam = 0;
+  unsigned long crSteps = 0;
   while (NULL != chunk) {
+    crSteps++;
     assert(HM_getChunkStart(chunk) <= chunk->frontier);
     assert(chunk->frontier <= chunk->limit);
     // size += HM_getChunkSize(chunk);
@@ -824,6 +856,7 @@ void HM_assertChunkListInvariants(HM_chunkList chunkList) {
     if (chunk == crTortoise) cr_ring_report(chunkList, chunk); /* probe-chunk-ring */
     if (++crLam == crPower) { crTortoise = chunk; crPower *= 2; crLam = 0; }
   }
+  cr_walk_note(crSteps); /* probe-chunk-ring */
   assert(chunkList->lastChunk == chunk);
   // assert(chunkList->size == size);
   // assert(chunkList->usedSize == usedSize);
