@@ -86,8 +86,8 @@ objptr pinObjectInfo(
     if (isFwdHeader(header))
     {
       assert(pt != PIN_DOWN);
-      /* pairs with the CAS that installed the forwarding pointer
-       * (relocateObject): the copy is visible from here on */
+      /* pairs with relocateObject's CAS (concurrent phase): the copy is
+       * visible from here on */
       __atomic_thread_fence(__ATOMIC_ACQUIRE);
       op = (objptr)header;
       p = objptrToPointer(op, NULL);

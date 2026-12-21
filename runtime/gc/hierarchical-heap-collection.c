@@ -1258,10 +1258,9 @@ void markAndAdd(
     return;
   }
 
-  /* one load of the header for the decisions below: readers may pin or mark
-   * p at the same time, and each decision either tolerates a stale value or
-   * is checked again by a CAS (tryUnpinWithDepth, relocateObject); only this
-   * collection forwards p */
+  /* the tests below share this load, except the pin type after an unpin: a
+   * reader's pin or suspect mark in between is tolerated or caught by a CAS
+   * (tryUnpinWithDepth, relocateObject); only this collection forwards p */
   GC_header header = getHeaderRelaxed(p);
 
   if (isFwdHeader(header))
@@ -1805,10 +1804,10 @@ void forwardHHObjptr(
     return;
   }
 
-  /* one load of the header for the decisions below: readers may pin or mark
-   * p at the same time, and each decision either tolerates a stale value or
-   * is checked again by a CAS (tryUnpinWithDepth); only this collection
-   * forwards p */
+  /* the tests below share this load; only this collection forwards p. The
+   * unpin is a CAS (tryUnpinWithDepth), but the copy's forwarding pointer is
+   * a plain store (relocateObject, not concurrent), which relies on no
+   * reader pinning p in this phase */
   GC_header header = getHeaderRelaxed(p);
 
   if (isFwdHeader(header))
