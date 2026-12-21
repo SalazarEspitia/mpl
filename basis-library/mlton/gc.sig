@@ -14,11 +14,10 @@ signature MLTON_GC =
       val setSummary: bool -> unit
       val unpack: unit -> unit
 
-      (* MLton's statistics. MPL's collector has no copying, mark-compact or
-       * minor collections and doesn't measure bytes live, so in MPL
-       * numCopyingGCs, numMarkCompactGCs, numMinorGCs and maxBytesLive are
-       * always 0, and lastBytesLive is the size of the initial heap. See
-       * MPL.GC for the statistics MPL keeps.
+      (* In MPL, numCopyingGCs, numMarkCompactGCs, numMinorGCs and
+       * maxBytesLive are always 0, and lastBytesLive is the initial heap's
+       * size on processor 0 (0 on the others). See MPL.GC for the statistics
+       * MPL keeps.
        *)
       structure Statistics :
          sig
