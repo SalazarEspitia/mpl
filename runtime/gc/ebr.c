@@ -81,10 +81,11 @@ static void rotateAndReclaim(GC_state s, EBR_shared ebr)
  * only, so the shared struct (its epoch is read at every leave) can share a
  * line with the start of the announcement array (processor 0 writes its slot
  * at every enter and leave), and the per-processor locals, declared
- * aligned(128), can share lines with their neighbours (checkNext is written
- * at every leave). Where they land depends on the earlier allocations, so on
- * the build and the number of processors. 128 bytes: two lines, for the
- * adjacent-line prefetcher. */
+ * aligned(128), can share lines with their neighbours (checkNext is read at
+ * every leave and written often). Where they land depends on the earlier
+ * allocations, so on the build and the number of processors. 128 bytes: one
+ * line on Apple silicon, two 64-byte lines on x86-64 (for the adjacent-line
+ * prefetcher). */
 #define EBR_ALIGN 128
 static void *ebrAlignedAlloc(size_t size)
 {
