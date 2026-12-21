@@ -1081,12 +1081,8 @@ void HM_HHC_collectLocal(GC_state s, uint32_t desiredScope)
 
 /* ========================================================================= */
 
-/* Scan, in place, every depth-0 heap made before the boot other than the
- * main one (the collected heap). They hold threads, their stacks and a few
- * objects of the basis's C-call handling: no program data, since signal
- * handlers and callbacks run in the main heap's thread's heap. Each is
- * scanned whole, dead objects too, so whatever they point to in this heap
- * stays valid at every collection. */
+/* Scan in place, whole (dead objects too), every pre-boot depth-0 heap but
+ * the collected one, so that what they point to in it stays valid. */
 static void scanPreBootRootHeaps(GC_state s, struct ForwardHHObjptrArgs *args)
 {
   assert(args->rootHeap);

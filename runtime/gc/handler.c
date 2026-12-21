@@ -440,17 +440,11 @@ void GC_handlerLeaveHeapOfThread(
   leaveHeapOfThread(s, threadp, abandonedHH, TRUE);
 }
 
-/* A C-call worker runs the exported function in the heap of its caller, the
- * thread that called C, which is suspended until the callback returns.
- * Before the scheduler boots only: then every program object stays in the
- * main heap, and the worker's own depth-0 heap holds only its thread and
- * stack. The caller needs no extra root then: a collection of a root heap
- * traces from the globals and the other depth-0 heaps, which reach it (the
- * worker's stack and its savedRef hold it). This doesn't use the signal
- * handler's slot, so callbacks can nest (C -> ML -> C -> ML: the inner
- * worker's caller is the outer worker, already in the main heap) and a signal
- * handler can run during one. After the boot, a callback stays in the
- * worker's own heap, as before; returns NULL then. */
+/* Before the boot only, a C-call worker runs the export in the heap of its
+ * caller. The caller needs no extra root: the worker's stack and savedRef,
+ * in pre-boot depth-0 heaps that every root-heap collection scans, reach
+ * it. Not using the signal handler's slot lets callbacks nest and a signal
+ * handler run during one. Returns NULL after the boot. */
 pointer GC_callbackEnterHeapOfThread(GC_state s, objptr threadp) {
   if (!HM_HH_beforeBoot(s))
     return NULL;

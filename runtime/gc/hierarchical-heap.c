@@ -1342,18 +1342,11 @@ bool HM_HH_beforeBoot(GC_state s) {
   return !rootHeapCollectionsEnded && !Proc_isInitialized(s);
 }
 
-/* The depth-0 heaps made before the boot, one per thread made with a heap of
- * its own (newThreadWithHeap at depth 0): the main heap, made by initWorld
- * for the original thread, which holds the program's data; and the heaps of
- * the other processors' initial threads and of the threads made by
- * Thread.copy (signal handler threads, the C-call handler threads and their
- * workers). Code that runs in those other heaps runs in the main heap's
- * thread's heap instead (a signal handler and, before the boot, a callback:
- * GC_handlerEnterHeapOfThread, GC_callbackEnterHeapOfThread), so they hold
- * their thread and stack and the basis's few objects for handling calls from
- * C. A collection of the main heap scans them in place, whole, as roots (see
- * HM_HHC_collectLocal). Only the main heap is collected, so none of these
- * is. Before the boot only one processor runs SML code, so no lock. */
+/* The depth-0 heaps made before the boot (newThreadWithHeap): the main one,
+ * initWorld's, and those of the other processors' initial threads and of
+ * threads made by Thread.copy. Only the main one is collected; it scans the
+ * others in place, whole, as roots (see HM_HHC_collectLocal). Only one
+ * processor runs SML code before the boot, so no lock. */
 static HM_HierarchicalHeap mainRootHeap = NULL;
 static HM_HierarchicalHeap *preBootRootHeaps = NULL;
 static size_t numPreBootRootHeaps = 0;
@@ -1406,9 +1399,9 @@ bool HM_HH_isPreBootRootHeap(HM_HierarchicalHeap hh) {
  * registered yet. A program that never loads the scheduler stays in this
  * state. The main root heap can then be collected like a leaf heap, with the
  * full root set (see HM_HHC_collectLocal), by the thread that runs in it: the
- * original thread, or a signal handler or callback that runs in its heap. Once the boot has moved
- * the original thread to depth 1, and so once Parallel_init has run, depth 0
- * is never collected, as before. */
+ * original thread, or a signal handler or callback that runs in its heap.
+ * Once the boot has moved the original thread to depth 1, and so once
+ * Parallel_init has run, depth 0 is never collected, as before. */
 bool HM_HH_canCollectRootHeap(GC_state s, GC_thread thread) {
   return s->wsQueueTop == BOGUS_OBJPTR
          && HM_HH_beforeBoot(s)
