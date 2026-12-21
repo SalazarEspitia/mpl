@@ -1336,20 +1336,77 @@ bool HM_HH_rootHeapCollectionsEnded(void) {
   return rootHeapCollectionsEnded;
 }
 
+/* Before the scheduler's boot: only one processor runs SML code, and depth 0
+ * can still be collected. */
+bool HM_HH_beforeBoot(GC_state s) {
+  return !rootHeapCollectionsEnded && !Proc_isInitialized(s);
+}
+
+/* The depth-0 heaps made before the boot (newThreadWithHeap): the main one,
+ * initWorld's, and those of the other processors' initial threads and of
+ * threads made by Thread.copy. Only the main one is collected; it scans the
+ * others in place, whole, as roots (see HM_HHC_collectLocal). Only one
+ * processor runs SML code before the boot, so no lock. */
+static HM_HierarchicalHeap mainRootHeap = NULL;
+static HM_HierarchicalHeap *preBootRootHeaps = NULL;
+static size_t numPreBootRootHeaps = 0;
+static size_t capPreBootRootHeaps = 0;
+
+void HM_HH_setMainRootHeap(HM_HierarchicalHeap hh) {
+  assert(NULL == mainRootHeap);
+  assert(0 == HM_HH_getDepth(hh));
+  mainRootHeap = hh;
+}
+
+void HM_HH_notePreBootRootHeap(GC_state s, HM_HierarchicalHeap hh) {
+  assert(0 == HM_HH_getDepth(hh));
+  if (!HM_HH_beforeBoot(s))
+    return;
+  if (numPreBootRootHeaps == capPreBootRootHeaps) {
+    size_t newCap = (0 == capPreBootRootHeaps) ? 16 : 2 * capPreBootRootHeaps;
+    HM_HierarchicalHeap *newHeaps =
+      malloc_safe(newCap * sizeof(HM_HierarchicalHeap));
+    if (numPreBootRootHeaps > 0)
+      memcpy(newHeaps, preBootRootHeaps,
+             numPreBootRootHeaps * sizeof(HM_HierarchicalHeap));
+    free(preBootRootHeaps);
+    preBootRootHeaps = newHeaps;
+    capPreBootRootHeaps = newCap;
+  }
+  preBootRootHeaps[numPreBootRootHeaps++] = hh;
+}
+
+size_t HM_HH_numPreBootRootHeaps(void) {
+  return numPreBootRootHeaps;
+}
+
+HM_HierarchicalHeap HM_HH_preBootRootHeap(size_t i) {
+  assert(i < numPreBootRootHeaps);
+  return preBootRootHeaps[i];
+}
+
+bool HM_HH_isPreBootRootHeap(HM_HierarchicalHeap hh) {
+  for (size_t i = 0; i < numPreBootRootHeaps; i++) {
+    if (preBootRootHeaps[i] == hh)
+      return TRUE;
+  }
+  return FALSE;
+}
+
 /* Before a scheduler boots, this processor is the only one running SML
  * code: the others wait in Proc_waitForInitialization until
  * MLton.Parallel.initializeProcessors (Parallel_init), and no deque is
  * registered yet. A program that never loads the scheduler stays in this
- * state. The thread's root heap can then be collected like a leaf heap,
- * with the full root set (see HM_HHC_collectLocal). Once the boot has moved
- * the original thread to depth 1, and so once Parallel_init has run, depth 0
- * is never collected, as before. */
+ * state. The main root heap can then be collected like a leaf heap, with the
+ * full root set (see HM_HHC_collectLocal), by the thread that runs in it: the
+ * original thread, or a signal handler or callback that runs in its heap.
+ * Once the boot has moved the original thread to depth 1, and so once
+ * Parallel_init has run, depth 0 is never collected, as before. */
 bool HM_HH_canCollectRootHeap(GC_state s, GC_thread thread) {
   return s->wsQueueTop == BOGUS_OBJPTR
-         && !rootHeapCollectionsEnded
-         && !Proc_isInitialized(s)
+         && HM_HH_beforeBoot(s)
          && 0 == thread->currentDepth
-         && 0 == HM_HH_getDepth(thread->hierarchicalHeap);
+         && thread->hierarchicalHeap == mainRootHeap;
 }
 
 uint32_t HM_HH_desiredCollectionScope(GC_state s, GC_thread thread)
