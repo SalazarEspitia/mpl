@@ -25,7 +25,7 @@
  * window and waits, so that the reader's pin and entry are visible to the
  * walk; or the reader loads the field after the collection has started, and
  * as the collection runs on the owner's processor, the owner's stores are
- * done and the field holds what the collection traces.
+ * done (another task's store into the field is not covered).
  *
  * A concurrent collection waits the same way before it takes its heap's
  * remembered set (CC_collectWithRoots). It runs alongside the owner, but the
@@ -139,10 +139,10 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
     return src;
   }
 
-  /* The window opens late here: src was taken from the field by a
-   * compare-and-swap made before this call (the vibe codegens make it
-   * themselves; the C codegen goes through Assignable_casObjptr, which opens
-   * the window first). */
+  /* The window opens after src was taken, by a compare-and-swap made before
+   * this call: harmless after a successful one (Assignable_casObjptr calls
+   * this only then), a gap after a failed one (the vibe codegens, which make
+   * the compare-and-swap themselves). */
   enterEntangledRead(s);
   // HM_EBR_leaveQuiescentState(s);
   if (!decheck(s, src))
