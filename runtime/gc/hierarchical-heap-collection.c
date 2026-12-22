@@ -1165,6 +1165,21 @@ objptr relocateObject(
 
 /* ========================================================================= */
 
+/* probe-f1-delay: TEST ONLY, not for merging. With MPL_F1_DELAY=N in the
+ * environment, spin N iterations before each first-phase write-back, so that
+ * the window between an object's forwarding and the write-back of its new
+ * address into the fields that held it is wide (finding F1). */
+static long probe_f1_delay = -1;
+static inline void probe_f1_spin(void) {
+  long n = __atomic_load_n(&probe_f1_delay, __ATOMIC_RELAXED);
+  if (n < 0) {
+    const char *e = getenv("MPL_F1_DELAY");
+    n = e ? atol(e) : 0;
+    __atomic_store_n(&probe_f1_delay, n, __ATOMIC_RELAXED);
+  }
+  for (volatile long i = 0; i < n; i++) {}
+}
+
 /* Write the new address of op back into *opp, unless another task stored
  * into the field since the collection read it: markAndAdd scans, in place,
  * objects other tasks can reach. Leaving it is as if that store came just
@@ -1172,6 +1187,7 @@ objptr relocateObject(
  * task writes the fields it updates. */
 static inline void writeBackField(objptr *opp, objptr op, objptr newOp)
 {
+  probe_f1_spin(); /* probe-f1-delay */
   (void)__sync_bool_compare_and_swap(opp, op, newOp);
 }
 
