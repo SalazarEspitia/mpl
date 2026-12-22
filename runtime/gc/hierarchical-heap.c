@@ -467,7 +467,10 @@ void HM_HH_promoteChunks(
 
       hh->nextAncestor = nextAncestor;
       parent->nextAncestor = NULL;
-      HM_HH_getConcurrentPack(parent)->ccstate = CC_DONE;
+      /* Release: a barrier that sees it may push onto parent's rootList
+       * (assign.c), set up by an earlier HM_HH_registerCont. */
+      __atomic_store_n(&(HM_HH_getConcurrentPack(parent)->ccstate), CC_DONE,
+                       __ATOMIC_RELEASE);
 
       hh->subHeapForCC = parent->subHeapForCC;
       hh->subHeapCompletedCC = parent;
@@ -1341,7 +1344,9 @@ uint32_t HM_HH_desiredCollectionScope(GC_state s, GC_thread thread)
     return thread->currentDepth+1; /* don't collect */
   }
 
-  uint64_t topval = *(uint64_t*)objptrToPointer(s->wsQueueTop, NULL);
+  /* Relaxed: thieves CAS top; a stale value is only an estimate. */
+  uint64_t topval = __atomic_load_n(
+    (uint64_t*)objptrToPointer(s->wsQueueTop, NULL), __ATOMIC_RELAXED);
   uint32_t potentialLocalScope = UNPACK_IDX(topval);
 
   size_t budget = 4 * thread->bytesAllocatedSinceLastCollection;
