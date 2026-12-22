@@ -1212,9 +1212,6 @@ void copySuspect(
   if (hasFwdPtr(p))
   {
     new_ptr = getFwdPtr(p);
-    /* the entry now points into the copy's chunk */
-    ES_countSuspect(new_ptr);
-    ES_uncountSuspect(op);
   }
   else if (!isPinned(op) || isPinnedInFreedChunk(op, args))
   {
@@ -1222,7 +1219,6 @@ void copySuspect(
      * in a chunk this collection frees ==> its garbage, so skip it. (Keeping
      * the entry would leave it pointing into a freed chunk.)
      */
-    ES_uncountSuspect(op);
     return;
   }
   uint32_t opDepth = args->toDepth;
