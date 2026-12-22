@@ -55,12 +55,15 @@ void* allocateFixedSize(GC_state s, FixedSizeAllocator fsa) {
     * from ABA. But in this scenario, pops are serialized against new
     * allocations, which would be the only source of ABA.
     */
-  if (NULL != fsa->sharedFreeList) {
-    struct FixedSizeElement *topElem = fsa->sharedFreeList;
+  /* Relaxed loads: other processors push onto sharedFreeList
+   * (freeFixedSize); the CASes order the elements' nextFree. */
+  struct FixedSizeElement *topElem =
+    __atomic_load_n(&(fsa->sharedFreeList), __ATOMIC_RELAXED);
+  if (NULL != topElem) {
     while (true) {
       if (__sync_bool_compare_and_swap(&(fsa->sharedFreeList), topElem, NULL))
         break;
-      topElem = fsa->sharedFreeList;
+      topElem = __atomic_load_n(&(fsa->sharedFreeList), __ATOMIC_RELAXED);
     }
     assert(NULL != topElem);
     // fsa->numSharedFreed += numFixedSizeElemsInList(topElem);
@@ -125,7 +128,8 @@ void freeFixedSize(FixedSizeAllocator myfsa, void* arg) {
   /** Slow path: concurrent insertion into other shared freelist.
     */
   while (true) {
-    struct FixedSizeElement *oldVal = owner->sharedFreeList;
+    struct FixedSizeElement *oldVal =
+      __atomic_load_n(&(owner->sharedFreeList), __ATOMIC_RELAXED);
     elem->nextFree = oldVal;
     if (__sync_bool_compare_and_swap(&(owner->sharedFreeList), oldVal, elem))
       break;
