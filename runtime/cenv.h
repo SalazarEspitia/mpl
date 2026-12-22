@@ -70,7 +70,9 @@ COMPILE_TIME_ASSERT(sizeof_double__is_eight, sizeof(double) == 8);
  * stdint.h, and more
  */
 #if (defined (__GNUC__))
-#if ((__GNUC__ >= 4) && (__GNUC_MINOR__ >= 8))
+/* clang has the __atomic builtins but reports itself as GCC 4.2. */
+#if (defined (__clang__) || (__GNUC__ > 4) \
+     || ((__GNUC__ == 4) && (__GNUC_MINOR__ >= 8)))
 #include "platform/atomics-gcc-gte48.h"
 #else
 #include "platform/atomics-gcc-lt48.h"
