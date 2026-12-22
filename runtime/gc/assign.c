@@ -91,7 +91,7 @@ objptr Assignable_readBarrier(
 
 static inline bool decheck_opt_fast (GC_state s, pointer p) {
   HM_HierarchicalHeap hh = HM_getLevelHead(HM_getChunkOf(p));
-  return (hh->depth <= 1) || hh == getThreadCurrent(s)->hierarchicalHeap;
+  return (HM_HH_getDepth(hh) <= 1) || hh == getThreadCurrent(s)->hierarchicalHeap;
 }
 
 
@@ -142,10 +142,10 @@ void Assignable_writeBarrier(
   HM_HierarchicalHeap dstHH = HM_getLevelHead(HM_getChunkOf(dstp));
 
   objptr readVal = __atomic_load_n(field, __ATOMIC_ACQUIRE);
-  if (dstHH->depth >= 1 && isObjptr(readVal) && s->wsQueueTop!=BOGUS_OBJPTR) {
+  if (HM_HH_getDepth(dstHH) >= 1 && isObjptr(readVal) && s->wsQueueTop!=BOGUS_OBJPTR) {
     pointer currp = objptrToPointer(readVal, NULL);
     HM_HierarchicalHeap currHH = HM_getLevelHead(HM_getChunkOf(currp));
-    if (currHH->depth == dstHH->depth
+    if (HM_HH_getDepth(currHH) == HM_HH_getDepth(dstHH)
         && HM_HH_getConcurrentPack(currHH)->ccstate != CC_UNREG
         && !CC_isPointerMarked(currp))
     {
@@ -170,12 +170,12 @@ void Assignable_writeBarrier(
     return;
   }
 
-  uint32_t dd = dstHH->depth;
+  uint32_t dd = HM_HH_getDepth(dstHH);
   bool src_de = decheck_opt_fast(s, srcp) || decheck(s, src);
   if (src_de) {
     bool dst_de = decheck_opt_fast(s, dstp) || decheck(s, dst);
     if (dst_de) {
-      uint32_t sd = srcHH->depth;
+      uint32_t sd = HM_HH_getDepth(srcHH);
       /* up pointer (snapshotted by the closure)
        * or internal (within a chain) pointer to a snapshotted heap
        */
@@ -201,7 +201,7 @@ void Assignable_writeBarrier(
         HM_HH_rememberAtLevel(s, shh, remElem, false);
         LOG(LM_HH_PROMOTION, LL_INFO,
             "remembered downptr %" PRIu32 "->%" PRIu32 " from " FMTOBJPTR " to " FMTOBJPTR,
-            dstHH->depth, srcHH->depth,
+            dd, sd,
             dst, src);
       }
 
@@ -210,7 +210,7 @@ void Assignable_writeBarrier(
         ES_add(s, HM_HH_getSuspects(dhh), dst);
       }
     }
-    else if(dstHH->depth != 0) {
+    else if(dd != 0) {
       s->cumulativeStatistics->numEntanglements++;
 
       LOCAL_USED_FOR_ASSERT objptr newsrc;
