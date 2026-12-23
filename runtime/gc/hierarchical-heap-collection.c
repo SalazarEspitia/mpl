@@ -1587,6 +1587,21 @@ void tryUnpinOrKeepPinned(GC_state s, HM_remembered remElem, void *rawArgs)
 
     return;
   } else if ((isObjptrInToSpace(op, args))) {
+    /* An entangled reader can pin an object while this collection runs: it
+     * follows the forwarding pointer and pins the to-space copy, but
+     * make_entangled files the entry at the heap of the chunk it took before
+     * the pin, the from-space one, whose remembered set this walk may be
+     * reading. The copy is then pinned PIN_ANY below its depth, and this
+     * entry may be all that keeps it: dropped, the owner's next collection
+     * frees the copy while the reader holds it. Keep the entry, in the
+     * to-space remembered set. */
+    if (pinType(getHeader(objptrToPointer(op, NULL))) == PIN_ANY
+        && unpinDepthOf(op) < args->toDepth)
+    {
+      assert(HM_getObjptrDepth(op) == args->toDepth);
+      struct HM_remembered remElem_ = {.object = op, .from = BOGUS_OBJPTR};
+      HM_remember(s, HM_HH_getRemSet(toSpaceHH(s, args, args->toDepth)), &remElem_, true);
+    }
     return;
   }
 
