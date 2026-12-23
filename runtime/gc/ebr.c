@@ -79,15 +79,30 @@ static void rotateAndReclaim(GC_state s, EBR_shared ebr)
   HM_initChunkList(limboBag); // clear it out
 }
 
+/* Give each EBR block cache lines of its own: with malloc's 16-byte
+ * alignment, the epoch, processor 0's announcement and the per-processor
+ * locals (declared aligned(128)) can share lines that are written at every
+ * enter or leave. 128 bytes: a line on Apple silicon, two 64-byte lines on
+ * x86-64. */
+#define EBR_ALIGN 128
+static void *ebrAlignedAlloc(size_t size)
+{
+  void *p = NULL;
+  size_t rounded = (size + EBR_ALIGN - 1) & ~((size_t)EBR_ALIGN - 1);
+  if (0 != posix_memalign(&p, EBR_ALIGN, rounded))
+    DIE("EBR: posix_memalign of %zu bytes failed", rounded);
+  return p;
+}
+
 EBR_shared EBR_new(GC_state s, EBR_freeRetiredObj freeFun)
 {
-  EBR_shared ebr = malloc(sizeof(struct EBR_shared));
+  EBR_shared ebr = ebrAlignedAlloc(sizeof(struct EBR_shared));
 
   ebr->epoch = 0;
   ebr->announce =
-      malloc(s->numberOfProcs * ANNOUNCEMENT_PADDING * sizeof(size_t));
+      ebrAlignedAlloc(s->numberOfProcs * ANNOUNCEMENT_PADDING * sizeof(size_t));
   ebr->local =
-      malloc(s->numberOfProcs * sizeof(struct EBR_local));
+      ebrAlignedAlloc(s->numberOfProcs * sizeof(struct EBR_local));
   ebr->freeFun = freeFun;
 
   for (uint32_t i = 0; i < s->numberOfProcs; i++)
