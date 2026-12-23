@@ -55,6 +55,8 @@ void ES_unmark(GC_state s, objptr op, ES_clearArgs args);
 void ES_add(GC_state s, HM_chunkList es, objptr op);
 
 bool ES_contains(HM_chunkList es, objptr op);
+/* ES_contains, with a relaxed atomic load of the header. */
+bool ES_containsAtomic(objptr op);
 
 HM_chunkList ES_append(GC_state s, HM_chunkList es1, HM_chunkList es2);
 
