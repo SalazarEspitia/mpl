@@ -425,6 +425,10 @@ fun primApp ({access, emit = e}: t,
              | CPointer_diff => bin (I.SUB, ptr, false)
              | CPointer_equal => cmp (I.CMP, ptr, Cond.EQ)
              | CPointer_fromWord => move {dst = dst, src = a 0}
+             | CPointer_loadObjptrAcquire =>
+                  (* An acquire load (ldar takes only a base register). *)
+                  (emit (I.Load (I.LDAR, reg (d, dct), Addr.Base (x (v 0))))
+                   ; done ())
              | CPointer_lt => cmp (I.CMP, ptr, Cond.LO)
              | CPointer_sub => addsub (false, ptr)
              | CPointer_toWord => move {dst = dst, src = a 0}

@@ -128,4 +128,10 @@ static inline Objptr GC_readBarrier(CPointer s, Objptr obj, CPointer field) {
   return Assignable_readBarrier(s, obj, field);
 }
 
+/* The read barrier's fast path (ssa2-to-rssa.fun) loads the field with this, so the
+ * suspect-bit test after it can't be done first. */
+static inline Objptr CPointer_loadObjptrAcquire(CPointer field) {
+  return __atomic_load_n((Objptr*)field, __ATOMIC_ACQUIRE);
+}
+
 #endif /* #ifndef _C_CHUNK_H_ */

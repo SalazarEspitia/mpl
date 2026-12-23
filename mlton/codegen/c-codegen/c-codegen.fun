@@ -154,6 +154,7 @@ fun implementsPrim (p: 'a Prim.t): bool =
        | CPointer_diff => true
        | CPointer_equal => true
        | CPointer_fromWord => true
+       | CPointer_loadObjptrAcquire => true
        | CPointer_lt => true
        | CPointer_sub => true
        | CPointer_toWord => true

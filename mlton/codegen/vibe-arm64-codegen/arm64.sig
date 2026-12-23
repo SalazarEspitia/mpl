@@ -131,7 +131,7 @@ signature ARM64 =
             datatype selop = CSEL | CSINC | FCSEL
             datatype loadop =
                LDR | LDRB | LDRH | LDRSW
-             | LDAXR | LDAXRB | LDAXRH
+             | LDAR | LDAXR | LDAXRB | LDAXRH
             datatype storeop = STR | STRB | STRH
             datatype storexop = STLXR | STLXRB | STLXRH
             datatype pairop = LDP | STP
