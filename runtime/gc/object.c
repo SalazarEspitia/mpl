@@ -40,11 +40,36 @@ GC_header getHeader (pointer p) {
   return h;
 }
 
+/* getHeaderRelaxed (p)
+ *
+ * Returns the header for the object pointed to by p, read with a relaxed
+ * atomic load. Use it where another thread may change the same header at
+ * the same time with an atomic read-modify-write: a reader's pin
+ * (pinObjectInfo) or suspect mark (mark_suspect), the join's clear of the
+ * suspect bit, an unpin, a concurrent collection's mark bit (markObj), or
+ * markAndAdd's CAS of a forwarding pointer. A plain load there is a data
+ * race in C11, although it compiles to the same instruction on x86-64 and
+ * AArch64.
+ */
+GC_header getHeaderRelaxed (pointer p) {
+  return __atomic_load_n(getHeaderp(p), __ATOMIC_RELAXED);
+}
+
+/* getRacyHeader (ptr)
+ *
+ * Returns the header of the current copy of the object at ptr, following
+ * forwarding pointers. A concurrent relocation (markAndAdd) may install one
+ * at the same time, with a CAS, after copying the object. The acquire fence
+ * pairs with that CAS: the copy's header and contents, written before it,
+ * are visible to the loads that follow. Headers that are not forwarded cost
+ * a relaxed load only.
+ */
 GC_header getRacyHeader (pointer ptr) {
-  GC_header header = getHeader(ptr);
+  GC_header header = getHeaderRelaxed(ptr);
   while (isFwdHeader(header)) {
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
     ptr = (pointer) header;
-    header = getHeader(ptr);
+    header = getHeaderRelaxed(ptr);
   }
   return header;
 }
@@ -140,13 +165,17 @@ pointer advanceToObjectData (ARG_USED_FOR_ASSERT GC_state s, pointer p) {
 
 /* return the size of the object pointed to by p */
 size_t objectSize(GC_state s, pointer p) {
-  GC_header header;
+  return objectSizeH(s, getHeader(p), p);
+}
+
+/* the same, from a header of p that the caller has already loaded (only its
+ * type bits are used) */
+size_t objectSizeH(GC_state s, GC_header header, pointer p) {
   uint16_t bytesNonObjptrs;
   uint16_t numObjptrs;
   GC_objectTypeTag tag;
   size_t result;
 
-  header = getHeader(p);
   splitHeader(s, header, &tag, NULL, &bytesNonObjptrs, &numObjptrs);
 
   if (NORMAL_TAG == tag || WEAK_TAG == tag) {
