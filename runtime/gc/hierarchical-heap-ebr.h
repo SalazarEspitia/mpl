@@ -16,6 +16,7 @@ void HH_EBR_init(GC_state s);
 void HH_EBR_enterQuiescentState(GC_state s);
 void HH_EBR_leaveQuiescentState(GC_state s);
 void HH_EBR_retire(GC_state s, HM_UnionFindNode hhuf);
+void HH_EBR_retireStack(GC_state s, struct CC_stack* stack);
 
 #endif // MLTON_GC_INTERNAL_BASIS
 
