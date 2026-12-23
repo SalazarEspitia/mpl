@@ -83,7 +83,7 @@ static void rotateAndReclaim(GC_state s, EBR_shared ebr)
  * alignment, the epoch, processor 0's announcement and the per-processor
  * locals (declared aligned(128)) can share lines that are written at every
  * enter or leave. 128 bytes: a line on Apple silicon, two 64-byte lines on
- * x86-64 (adjacent-line prefetch). */
+ * x86-64. */
 #define EBR_ALIGN 128
 static void *ebrAlignedAlloc(size_t size)
 {
