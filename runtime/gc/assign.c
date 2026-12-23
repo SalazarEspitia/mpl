@@ -218,16 +218,20 @@ objptr Assignable_readBarrier(
 // can't rely on obj header becaues it may be forwarded.
 
   s->cumulativeStatistics->numDisentanglementChecks++;
+  /* Loaded before the suspect bit is tested: a writer sets the bit, then
+   * stores, so whoever sees the new pointer must also see the bit. */
+  objptr ptr = __atomic_load_n(field, __ATOMIC_ACQUIRE);
   pointer objp = objptrToPointer(obj, NULL);
   HM_HierarchicalHeap objHH = HM_getLevelHead(HM_getChunkOf(objp));
-  if (HM_HH_getDepth(objHH) == 0 || !ES_contains(NULL, obj))
+  if (!isObjptr(ptr) || HM_HH_getDepth(objHH) == 0 || !ES_contains(NULL, obj))
   {
-    return __atomic_load_n(field, __ATOMIC_ACQUIRE);
+    return ptr;
   }
   /* From the load until ptr is pinned and remembered, nothing else keeps it
-   * alive: see "The entangled-read window" above. */
+   * alive, so load it again inside the window: see "The entangled-read
+   * window" above. */
   enterEntangledRead(s);
-  objptr ptr = __atomic_load_n(field, __ATOMIC_ACQUIRE);
+  ptr = __atomic_load_n(field, __ATOMIC_ACQUIRE);
   if (!isObjptr(ptr))
   {
     leaveEntangledRead(s);
