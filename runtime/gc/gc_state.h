@@ -58,6 +58,9 @@ struct GC_state {
   struct FixedSizeAllocator hhUnionFindAllocator;
   struct EBR_shared * hhEBR;
   struct EBR_shared * hmEBR;
+  /* Per-processor counters, odd while the processor is inside an entangled
+   * read (see assign.c); shared by all processors. */
+  size_t *entangledReads;
   struct timespec lastHeartbeatBroadcast;
   struct GC_lastMajorStatistics *lastMajorStatistics;
   pointer limitPlusSlop; /* limit + GC_HEAP_LIMIT_SLOP */
