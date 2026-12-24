@@ -6,7 +6,126 @@
  * MLton is released under a HPND-style license.
  * See the file MLton-LICENSE for details.
  */
+
+/* The entangled-read window.
+ *
+ * A reader that loads an object o from a field of an entanglement suspect
+ * holds nothing that keeps o alive until its barrier has pinned o and
+ * remembered it (make_entangled). If, in between, the owner of o's heap
+ * overwrites the field and collects, the collection doesn't reach o and
+ * frees o's chunk under the reader.
+ *
+ * So the barrier announces the window: it makes this processor's counter odd
+ * and issues a full fence before it loads the field, and makes the counter
+ * even again once o is pinned and remembered. A local collection, before it
+ * walks the remembered sets, issues a full fence and waits for every other
+ * processor whose counter is odd to leave its window
+ * (Assignable_waitForEntangledReads). As in Dekker's algorithm, at least one
+ * side sees the other: either the collection sees the reader inside the
+ * window and waits, so that the reader's pin and entry are visible to the
+ * walk; or the reader loads the field after the collection has started, and
+ * as the collection runs on the owner's processor, the owner's stores are
+ * done (another task's store into the field is not covered).
+ *
+ * A concurrent collection waits the same way before it takes its heap's
+ * remembered set (CC_collectWithRoots). It runs alongside the owner, but the
+ * owner's stores made before the collection was registered happen before
+ * its fence, and C11's rules for seq_cst fences hold with happens-before;
+ * what the owner overwrites after the registration, the write barrier
+ * records for the collection (its snapshot step).
+ *
+ * The counters live in one array shared by all processors, one cache line
+ * apart (like the announcements in ebr.c). Only processor p writes counter p.
+ */
+
+#define ENTANGLED_READS_PADDING 16
+
+static inline size_t *entangledReadsCounter(GC_state s, uint32_t p) {
+  return &(s->entangledReads[ENTANGLED_READS_PADDING * p]);
+}
+
+/* A hint to the processor that this is a spin-wait loop. */
+static inline void entangledReadsSpinPause(void) {
+#if defined(__x86_64__) || defined(__i386__)
+  __builtin_ia32_pause();
+#elif defined(__aarch64__) || defined(__arm__)
+  __asm__ __volatile__("yield");
+#endif
+}
+
+void Assignable_initEntangledReads(GC_state s) {
+#ifndef DETECT_ENTANGLEMENT
+  /* Without detection no barrier opens the window and no collection waits. */
+  s->entangledReads = NULL;
+#else
+  /* Aligned to the padding, so that no counter shares a cache line with
+   * other data (128 bytes: Apple's line, two of x86-64's). */
+  size_t bytes =
+    s->numberOfProcs * ENTANGLED_READS_PADDING * sizeof(size_t);
+  void *counters = NULL;
+  if (0 != posix_memalign(&counters,
+                          ENTANGLED_READS_PADDING * sizeof(size_t),
+                          bytes))
+    DIE("could not allocate the entangled-read counters");
+  memset(counters, 0, bytes);
+  s->entangledReads = (size_t *)counters;
+#endif
+}
+
+void Assignable_waitForEntangledReads(GC_state s) {
+  assert(NULL != s->entangledReads);
+  /* Pairs with the fence in enterEntangledRead: the stores that happen
+   * before the collection (this processor's own; for a concurrent
+   * collection, the owner's before the registration) are ordered before the
+   * loads below. */
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  for (uint32_t p = 0; p < s->numberOfProcs; p++) {
+    if (p == (uint32_t)s->procNumber)
+      continue;
+    size_t *counter = entangledReadsCounter(s, p);
+    size_t seen = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
+    if (0 == seen % 2)
+      continue;
+    /* Processor p is inside an entangled read: wait until it leaves that
+     * read (the counter moves on). A read never waits for a collection: in
+     * its window it takes only short internal locks (a remembered set's
+     * list, the block allocator's, a concurrent collection's stack) and
+     * retries the pin's compare-and-swap, and no collection holds a lock
+     * while it waits here. So the wait can't form a cycle. */
+    size_t terminateCheckCounter = 0;
+    while (__atomic_load_n(counter, __ATOMIC_ACQUIRE) == seen) {
+      entangledReadsSpinPause();
+      /* The reader may be descheduled (more threads than cores): yield now
+       * and then, when the termination check runs. */
+      GC_MayTerminateThreadRarely(s, &terminateCheckCounter);
+      if (terminateCheckCounter == 0) sched_yield();
+    }
+  }
+}
+
 #ifdef DETECT_ENTANGLEMENT
+
+static inline void enterEntangledRead(GC_state s) {
+  size_t *counter = entangledReadsCounter(s, s->procNumber);
+  size_t c = __atomic_load_n(counter, __ATOMIC_RELAXED);
+  assert(0 == c % 2);
+  /* A release store: a collector that stops waiting on reading this odd
+   * value (Assignable_waitForEntangledReads stops on any change) must also
+   * see the pin and the entry of this processor's previous read, which the
+   * previous leave published. Under C11, a plain store would not carry the
+   * previous leave's release. */
+  __atomic_store_n(counter, c + 1, __ATOMIC_RELEASE);
+  /* The fence: the odd counter is visible before the field is loaded. */
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
+static inline void leaveEntangledRead(GC_state s) {
+  size_t *counter = entangledReadsCounter(s, s->procNumber);
+  size_t c = __atomic_load_n(counter, __ATOMIC_RELAXED);
+  assert(1 == c % 2);
+  /* The pin and the remembered entry are visible before the even counter. */
+  __atomic_store_n(counter, c + 1, __ATOMIC_RELEASE);
+}
 
 objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
 {
@@ -20,6 +139,11 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
     return src;
   }
 
+  /* The window opens after src was taken, by a compare-and-swap made before
+   * this call: harmless after a successful one (Assignable_casObjptr calls
+   * this only then), a gap after a failed one (the vibe codegens, which make
+   * the compare-and-swap themselves). */
+  enterEntangledRead(s);
   // HM_EBR_leaveQuiescentState(s);
   if (!decheck(s, src))
   {
@@ -29,8 +153,61 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src)
     assert (isPinned(new_src));
   }
   // HM_EBR_enterQuiescentState(s);
+  leaveEntangledRead(s);
   assert (!hasFwdPtr(objptrToPointer(new_src, NULL)));
   return new_src;
+}
+
+/* A compare-and-swap of an objptr field (RefP_cas and ArrayP_cas in
+ * c-chunk.h). A failed one takes the field's value just as a read does, so
+ * it needs the window too, opened before the value is taken. The suspect bit
+ * is still read after the compare-and-swap, as in Assignable_decheckObjptr.
+ * So a failed one on a suspect's field reloads the field inside the window:
+ * if it still holds the value returned, the failure stands as if made there;
+ * if not, one more compare-and-swap inside the window, whose result stands.
+ * Once, not a loop: other tasks' stores could otherwise hold the window, and
+ * a collection, open. */
+objptr Assignable_casObjptr(
+  GC_state s,
+  objptr dst,
+  objptr *field,
+  objptr x,
+  objptr y)
+{
+  objptr res = __sync_val_compare_and_swap(field, x, y);
+  if (res == x)
+  {
+    /* It succeeded: the caller already held x. */
+    return Assignable_decheckObjptr(s, dst, res);
+  }
+
+  s->cumulativeStatistics->numDisentanglementChecks++;
+  pointer dstp = objptrToPointer(dst, NULL);
+  HM_HierarchicalHeap dstHH = HM_getLevelHead(HM_getChunkOf(dstp));
+  if (!isObjptr(res) || HM_HH_getDepth(dstHH) == 0 || !ES_contains(NULL, dst))
+  {
+    return res;
+  }
+
+  enterEntangledRead(s);
+  if (__atomic_load_n(field, __ATOMIC_ACQUIRE) != res)
+  {
+    /* Taken after the fence, so inside the window. If it succeeds
+     * (res == x), checked below as above. */
+    res = __sync_val_compare_and_swap(field, x, y);
+  }
+
+  objptr new_res = res;
+  if (isObjptr(res) && !decheck(s, res))
+  {
+    assert (isMutable(s, dstp));
+    s->cumulativeStatistics->numEntanglements++;
+    new_res = manage_entangled(s, res, getThreadCurrent(s)->decheckState);
+    assert (isPinned(new_res));
+  }
+  leaveEntangledRead(s);
+  assert (!isObjptr(new_res) || !hasFwdPtr(objptrToPointer(new_res, NULL)));
+  return new_res;
 }
 
 objptr Assignable_readBarrier(
@@ -41,11 +218,23 @@ objptr Assignable_readBarrier(
 // can't rely on obj header becaues it may be forwarded.
 
   s->cumulativeStatistics->numDisentanglementChecks++;
+  /* Loaded before the suspect bit is tested: a writer sets the bit, then
+   * stores, so whoever sees the new pointer must also see the bit. */
   objptr ptr = __atomic_load_n(field, __ATOMIC_ACQUIRE);
   pointer objp = objptrToPointer(obj, NULL);
   HM_HierarchicalHeap objHH = HM_getLevelHead(HM_getChunkOf(objp));
   if (!isObjptr(ptr) || HM_HH_getDepth(objHH) == 0 || !ES_contains(NULL, obj))
   {
+    return ptr;
+  }
+  /* From the load until ptr is pinned and remembered, nothing else keeps it
+   * alive, so load it again inside the window: see "The entangled-read
+   * window" above. */
+  enterEntangledRead(s);
+  ptr = __atomic_load_n(field, __ATOMIC_ACQUIRE);
+  if (!isObjptr(ptr))
+  {
+    leaveEntangledRead(s);
     return ptr;
   }
   // HM_EBR_leaveQuiescentState(s);
@@ -66,6 +255,7 @@ objptr Assignable_readBarrier(
     ptr = manage_entangled(s, ptr, getThreadCurrent(s)->decheckState);
   }
   // HM_EBR_enterQuiescentState(s);
+  leaveEntangledRead(s);
   assert (!hasFwdPtr(objptrToPointer(ptr, NULL)));
 
   return ptr;
@@ -77,6 +267,17 @@ objptr Assignable_decheckObjptr(GC_state s, objptr dst, objptr src) {
   (void) s;
   (void) dst;
   return src;
+}
+
+objptr Assignable_casObjptr(
+  GC_state s,
+  objptr dst,
+  objptr *field,
+  objptr x,
+  objptr y) {
+  (void)s;
+  (void)dst;
+  return __sync_val_compare_and_swap(field, x, y);
 }
 
 objptr Assignable_readBarrier(
@@ -141,6 +342,24 @@ void Assignable_writeBarrier(
 
   HM_HierarchicalHeap dstHH = HM_getLevelHead(HM_getChunkOf(dstp));
 
+#ifdef DETECT_ENTANGLEMENT
+  /* The snapshot step below dereferences the value being overwritten (its
+   * chunk, its heap, its header). If dst is an entanglement suspect, that
+   * value can be an object of another task's heap that nothing else keeps
+   * alive (the issue of the entangled-read window: the owner overwrites the
+   * field and collects), so the load and the dereference run inside the
+   * window, as a read barrier's would. Nothing in the window waits for a
+   * collection: HM_HH_addRootForCollector takes only short locks (its
+   * collection's stack, the block allocator's), and no collection holds
+   * any lock while it waits for readers. */
+  bool inWindow =
+    dstHH->depth >= 1
+    && s->wsQueueTop != BOGUS_OBJPTR
+    && ES_contains(NULL, dst);
+  if (inWindow)
+    enterEntangledRead(s);
+#endif
+
   objptr readVal = __atomic_load_n(field, __ATOMIC_ACQUIRE);
   if (dstHH->depth >= 1 && isObjptr(readVal) && s->wsQueueTop!=BOGUS_OBJPTR) {
     pointer currp = objptrToPointer(readVal, NULL);
@@ -152,6 +371,11 @@ void Assignable_writeBarrier(
       HM_HH_addRootForCollector(s, currHH, currp);
     }
   }
+
+#ifdef DETECT_ENTANGLEMENT
+  if (inWindow)
+    leaveEntangledRead(s);
+#endif
 
   /* If src does not reference an object, then no need to check for
    * down-pointers. */
