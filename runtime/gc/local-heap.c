@@ -32,11 +32,24 @@ void HM_exitLocalHeap (GC_state s) {
   HM_HH_updateValues(s, getThreadCurrent(s), s->frontier);
 }
 
-void HM_ensureHierarchicalHeapAssurances(
+#if ASSERT
+/* Walks every chunk of the thread's heap and its ancestors. */
+static void assertChunkLists(GC_thread thread) {
+  for (HM_HierarchicalHeap cursor = thread->hierarchicalHeap;
+       NULL != cursor;
+       cursor = cursor->nextAncestor)
+  {
+    HM_assertChunkListInvariants(HM_HH_getChunkList(cursor));
+  }
+}
+#endif
+
+static void ensureAssurances(
   GC_state s,
   bool forceGC,
   size_t bytesRequested,
-  bool ensureCurrentLevel)
+  bool ensureCurrentLevel,
+  ARG_USED_FOR_ASSERT bool checkLists)
 {
   size_t heapBytesFree = s->limitPlusSlop - s->frontier;
   bool growStack = FALSE;
@@ -71,12 +84,7 @@ void HM_ensureHierarchicalHeapAssurances(
   }
 
 #if ASSERT
-  for (HM_HierarchicalHeap cursor = thread->hierarchicalHeap;
-       NULL != cursor;
-       cursor = cursor->nextAncestor)
-  {
-    HM_assertChunkListInvariants(HM_HH_getChunkList(cursor));
-  }
+  if (checkLists) assertChunkLists(thread);
 #endif
 
   /* If we want to force a collection, then using a desired scope
@@ -151,15 +159,27 @@ void HM_ensureHierarchicalHeapAssurances(
   }
 
 #if ASSERT
-  for (HM_HierarchicalHeap cursor = thread->hierarchicalHeap;
-       NULL != cursor;
-       cursor = cursor->nextAncestor)
-  {
-    HM_assertChunkListInvariants(HM_HH_getChunkList(cursor));
-  }
+  if (checkLists) assertChunkLists(thread);
 #endif
 
   assert((size_t)s->limitPlusSlop - (size_t)s->frontier >= bytesRequested);
   assert(invariantForMutatorFrontier (s));
   assert(invariantForMutatorStack (s));
+}
+
+void HM_ensureHierarchicalHeapAssurances(
+  GC_state s,
+  bool forceGC,
+  size_t bytesRequested,
+  bool ensureCurrentLevel)
+{
+  ensureAssurances(s, forceGC, bytesRequested, ensureCurrentLevel,
+                   !s->signalsInfo.amInSignalHandler);
+}
+
+void HM_ensureHierarchicalHeapAssurancesAfterHandler(
+  GC_state s,
+  size_t bytesRequested)
+{
+  ensureAssurances(s, FALSE, bytesRequested, FALSE, FALSE);
 }
