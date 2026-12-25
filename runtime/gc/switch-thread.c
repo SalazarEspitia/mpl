@@ -46,6 +46,7 @@ void switchToThread(GC_state s, objptr op) {
 void GC_switchToThread (GC_state s, pointer p, size_t ensureBytesFree) {
   enter(s);
   objptr currop = getThreadCurrentObjptr(s);
+  bool fromHandler = (currop == s->signalHandlerThread);
   // GC_thread currThread = threadObjptrToStruct(s, currop);
   LOG(LM_THREAD, LL_DEBUG,
     "GC_switchToThread current = %p, p = %p, ensureBytesFree = %zu",
@@ -96,7 +97,10 @@ void GC_switchToThread (GC_state s, pointer p, size_t ensureBytesFree) {
   s->frontier = HM_HH_getFrontier(getThreadCurrent(s));
   s->limitPlusSlop = HM_HH_getLimit(getThreadCurrent(s));
   s->limit = s->limitPlusSlop - GC_HEAP_LIMIT_SLOP;
-  HM_ensureHierarchicalHeapAssurances(s, FALSE, getThreadCurrent(s)->bytesNeeded, FALSE);
+  if (fromHandler)
+    HM_ensureHierarchicalHeapAssurancesAfterHandler(s, getThreadCurrent(s)->bytesNeeded);
+  else
+    HM_ensureHierarchicalHeapAssurances(s, FALSE, getThreadCurrent(s)->bytesNeeded, FALSE);
 
   LOG(LM_THREAD, LL_DEBUG,
     "GC_switchToThread succeeded: old current = %p, new = %p",

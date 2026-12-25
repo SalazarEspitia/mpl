@@ -45,6 +45,23 @@ void HM_ensureHierarchicalHeapAssurances(GC_state s,
                                          bool forceGC,
                                          size_t bytesRequested,
                                          bool ensureCurrentLevel);
+
+/**
+ * The same (no forced GC, any level), for the switch out of the signal
+ * handler thread, to the thread it hands over to.
+ *
+ * With assertions on, the function above walks every chunk of the thread's
+ * heap and its ancestors, twice, except while the signal handler runs. This
+ * one never does: walks made at every heartbeat can take longer than the
+ * heartbeat's period, and then the program hardly advances. The cost: a broken
+ * list is caught only at a later call of the program's own, late if it hardly
+ * allocates, and not at all if the list is whole again by then.
+ *
+ * @param s The GC_state to operate on
+ * @param bytesRequested The minimum number of bytes to leave free on return
+ */
+void HM_ensureHierarchicalHeapAssurancesAfterHandler(GC_state s,
+                                                     size_t bytesRequested);
 #endif /* MLTON_GC_INTERNAL_FUNCS */
 
 #endif /* LOCAL_HEAP_H_ */
