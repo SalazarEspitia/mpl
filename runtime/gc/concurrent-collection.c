@@ -651,15 +651,6 @@ void CC_tryUnpinOrKeepPinned(
   assert(chunk->tmpHeap == args->fromSpaceMarker);
   assert(HM_getLevelHead(chunk) == args->tgtHeap);
 
-  /* If other heaps were in the chain when this one was registered, an object
-   * of one of them can point to this object, and this collection doesn't scan
-   * it. The entry may be the only record of that pointer: keep it. */
-  ConcurrentPackage cp = HM_HH_getConcurrentPack(args->tgtHeap);
-  if (cp->chainedAtRegistration) {
-    HM_remember(s, args->newRemSet, remElem, false);
-    return;
-  }
-
   // pointer p = objptrToPointer(remElem->object, NULL);
   // GC_header header = getHeader(p);
   // enum PinType pt = pinType(header);
@@ -691,7 +682,8 @@ void CC_tryUnpinOrKeepPinned(
      * then lowers the depth, but the snapshot doesn't cover what the other
      * side holds. */
     if (pinType(header) == PIN_ANY &&
-      unpinDepthOfH(header) >= cp->depthAtRegistration) {
+      unpinDepthOfH(header) >=
+        HM_HH_getConcurrentPack(args->tgtHeap)->depthAtRegistration) {
       return;
     }
   }
