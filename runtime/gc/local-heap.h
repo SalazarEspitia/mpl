@@ -54,8 +54,8 @@ void HM_ensureHierarchicalHeapAssurances(GC_state s,
  * heap and its ancestors, twice, except while the signal handler runs. This
  * one never does: walks made at every heartbeat can take longer than the
  * heartbeat's period, and then the program hardly advances. The cost: a broken
- * list is caught only at the program's next own call, late if it hardly
- * allocates.
+ * list is caught only at a later call of the program's own, late if it hardly
+ * allocates, and not at all if the list is whole again by then.
  *
  * @param s The GC_state to operate on
  * @param bytesRequested The minimum number of bytes to leave free on return

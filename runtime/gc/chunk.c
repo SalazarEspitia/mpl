@@ -71,6 +71,10 @@ void HM_prependChunk(HM_chunkList list, HM_chunk chunk) {
 }
 
 void HM_appendChunk(HM_chunkList list, HM_chunk chunk) {
+  /* Otherwise the append could hide a wrong end of the list from later checks. */
+  assert((list->firstChunk == NULL) == (list->lastChunk == NULL));
+  assert(list->lastChunk == NULL || list->lastChunk->nextChunk == NULL);
+
   chunk->prevChunk = list->lastChunk;
   if (list->lastChunk != NULL) {
     list->lastChunk->nextChunk = chunk;
