@@ -205,7 +205,7 @@ void Assignable_writeBarrier(
             dst, src);
       }
 
-      if (dd > 0 && !ES_contains(NULL, dst)) {
+      if (dd > 0 && !ES_containsAtomic(dst)) {
         HM_HierarchicalHeap dhh = HM_HH_getHeapAtDepth(s, getThreadCurrent(s), dd);
         ES_add(s, HM_HH_getSuspects(dhh), dst);
       }
