@@ -38,6 +38,9 @@ signature VIBE_ARM64_ITEMS =
                   src: Analysis.Machine.Operand.t}
          (* a definition that was folded into the previous item *)
        | Defined of Analysis.Machine.Operand.t
+         (* a primitive with a side effect, whose result is unused *)
+       | Effect of {args: Analysis.Machine.Operand.t vector,
+                    prim: Analysis.Machine.Type.t Analysis.Machine.Prim.t}
 
       (* the items of a block *)
       val ofBlock: Analysis.t * Analysis.Machine.Block.t -> t list
