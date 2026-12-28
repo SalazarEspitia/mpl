@@ -625,13 +625,22 @@ fun outputChunk (Chunk.T {blocks, chunkLabel, tempsMax},
             App z => PrimApp.app (prim, z)
           | Defined _ => ()
           | Move z => move z
+          | StoreRelease {addr, src} =>
+               let
+                  (* stlr takes only a base register *)
+                  val a = value (addr, 0, 3)
+                  val s = value (src, 1, 3)
+               in
+                  emit (I.Store (I.STLR, R.X s, Addr.Base (R.X a)))
+               end
       (* an item has been output: so have its definitions *)
       fun afterItem it =
          (case it of
              App {dst, also, ...} =>
                 (defined dst; Option.app (also, fn (z, _) => defined z))
            | Defined z => defined z
-           | Move {dst, ...} => defined dst)
+           | Move {dst, ...} => defined dst
+           | StoreRelease _ => ())
       fun outputItems its =
          List.foreach (its, fn it => (outputItem it; afterItem it))
       fun outputBlock (b as Block.T {kind, label = l, transfer, ...}) =

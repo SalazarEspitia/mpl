@@ -61,6 +61,7 @@ datatype 'a t =
  | CPointer_setObjptr (* to rssa *)
  | CPointer_setReal of RealSize.t (* to rssa *)
  | CPointer_setWord of WordSize.t (* to rssa *)
+ | CPointer_storeObjptrRelease (* codegen *)
  | CPointer_sub (* codegen *)
  | CPointer_toWord (* codegen *)
  | Exn_extra (* implement exceptions *)
@@ -258,6 +259,7 @@ fun toString (n: 'a t): string =
        | CPointer_setObjptr => "CPointer_setObjptr"
        | CPointer_setReal s => cpointerSet ("Real", RealSize.toString s)
        | CPointer_setWord s => cpointerSet ("Word", WordSize.toString s)
+       | CPointer_storeObjptrRelease => "CPointer_storeObjptrRelease"
        | CPointer_sub => "CPointer_sub"
        | CPointer_toWord => "CPointer_toWord"
        | Exn_extra => "Exn_extra"
@@ -427,6 +429,7 @@ val equals: 'a t * 'a t -> bool =
     | (CPointer_setObjptr, CPointer_setObjptr) => true
     | (CPointer_setReal s, CPointer_setReal s') => RealSize.equals (s, s')
     | (CPointer_setWord s, CPointer_setWord s') => WordSize.equals (s, s')
+    | (CPointer_storeObjptrRelease, CPointer_storeObjptrRelease) => true
     | (CPointer_sub, CPointer_sub) => true
     | (CPointer_toWord, CPointer_toWord) => true
     | (Exn_extra, Exn_extra) => true
@@ -613,6 +616,7 @@ val map: 'a t * ('a -> 'b) -> 'b t =
     | CPointer_setObjptr => CPointer_setObjptr
     | CPointer_setReal z => CPointer_setReal z
     | CPointer_setWord z => CPointer_setWord z
+    | CPointer_storeObjptrRelease => CPointer_storeObjptrRelease
     | CPointer_sub => CPointer_sub
     | CPointer_toWord => CPointer_toWord
     | Exn_extra => Exn_extra
@@ -830,6 +834,7 @@ val kind: 'a t -> Kind.t =
        | CPointer_setObjptr => SideEffect
        | CPointer_setReal _ => SideEffect
        | CPointer_setWord _ => SideEffect
+       | CPointer_storeObjptrRelease => SideEffect
        | CPointer_sub => Functional
        | CPointer_toWord => Functional
        | Exn_extra => Functional
@@ -1042,6 +1047,7 @@ in
        CPointer_lt,
        CPointer_setCPointer,
        CPointer_setObjptr,
+       CPointer_storeObjptrRelease,
        CPointer_sub,
        CPointer_toWord,
        Exn_extra,
@@ -1378,6 +1384,8 @@ fun 'a checkApp (prim: 'a t,
             oneTarg (fn t => (twoArgs (cpointer, cptrdiff), t))
        | CPointer_loadObjptrAcquire =>
             oneTarg (fn t => (oneArg cpointer, t))
+       | CPointer_storeObjptrRelease =>
+            oneTarg (fn t => (twoArgs (cpointer, t), unit))
        | CPointer_getReal s =>
             noTargs (fn () => (twoArgs (cpointer, cptrdiff), real s))
        | CPointer_getWord s =>
@@ -1582,6 +1590,7 @@ fun ('a, 'b) extractTargs (prim: 'b t,
        | CPointer_getObjptr => one result
        | CPointer_loadObjptrAcquire => one result
        | CPointer_setObjptr => one (arg 2)
+       | CPointer_storeObjptrRelease => one (arg 1)
        | Exn_extra => one result
        | Exn_setExtendExtra => one (#2 (deArrow (arg 0)))
        | MLton_bogus => one result

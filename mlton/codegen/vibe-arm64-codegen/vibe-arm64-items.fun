@@ -27,6 +27,7 @@ datatype t =
    App of app
  | Move of {dst: Operand.t, src: Operand.t}
  | Defined of Operand.t
+ | StoreRelease of {addr: Operand.t, src: Operand.t}
 type item = t
 
 (* The statements of a block, with each adjacent pair of an operation and
@@ -36,8 +37,12 @@ fun items (ss: Statement.t list): item list =
    case ss of
       [] => []
     | Statement.Move z :: ss => Move z :: items ss
+    | Statement.PrimApp {args, dst = NONE,
+                         prim = Prim.CPointer_storeObjptrRelease} :: ss =>
+         StoreRelease {addr = Vector.sub (args, 0), src = Vector.sub (args, 1)}
+         :: items ss
     | Statement.PrimApp {dst = NONE, ...} :: ss =>
-         (* all primitives are pure *)
+         (* all other primitives are pure *)
          items ss
     | Statement.PrimApp {args, dst = SOME dst, prim} :: ss =>
          let
@@ -120,7 +125,9 @@ fun ofBlock ({blockRegion, ifConvert, labelBlock, liveTemps, nearSuccessors,
                            orelse Vector.exists (args, fn z => mentions (z, t))
                       | Defined _ => false
                       | Move {dst, src} =>
-                           mentions (dst, t) orelse mentions (src, t)))
+                           mentions (dst, t) orelse mentions (src, t)
+                      | StoreRelease {addr, src} =>
+                           mentions (addr, t) orelse mentions (src, t)))
                andalso not (Transfer.foldOperands
                             (transfer, false, fn (z, b) =>
                              b orelse mentions (z, t)))

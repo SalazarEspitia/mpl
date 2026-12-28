@@ -812,6 +812,7 @@ fun checkPrimApp {args, prim, result} =
        | Prim.CPointer_fromWord => done ([csize], SOME cpointer)
        | Prim.CPointer_loadObjptrAcquire => done ([cpointer], SOME objptr)
        | Prim.CPointer_lt => done ([cpointer, cpointer], SOME bool)
+       | Prim.CPointer_storeObjptrRelease => done ([cpointer, objptr], NONE)
        | Prim.CPointer_sub => done ([cpointer, cptrdiff], SOME cpointer)
        | Prim.CPointer_toWord => done ([cpointer], SOME csize)
        | Prim.MLton_touch => done ([objptr], NONE)

@@ -819,6 +819,24 @@ fun analyze {blocks: Block.t vector,
                             else (changed := true; (ss, live))
                        | Statement.Move {dst, src} =>
                             (s :: ss, uses (src, uses (dst, live)))
+                       | Statement.PrimApp
+                         {args, dst = NONE,
+                          prim = Prim.CPointer_storeObjptrRelease} =>
+                            (* on x86-64, a plain store *)
+                            let
+                               val src = Vector.sub (args, 1)
+                               val dst =
+                                  case Vector.sub (args, 0) of
+                                     Operand.Address z => z
+                                   | z => Operand.Offset {base = z,
+                                                          offset = Bytes.zero,
+                                                          ty = Operand.ty src,
+                                                          volatile = false}
+                            in
+                               changed := true
+                               ; (Statement.Move {dst = dst, src = src} :: ss,
+                                  uses (src, uses (dst, live)))
+                            end
                        | Statement.PrimApp {args, dst, prim} =>
                             let
                                fun keep' (s, live) =

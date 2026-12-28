@@ -156,6 +156,7 @@ fun implementsPrim (p: 'a Prim.t): bool =
        | CPointer_fromWord => true
        | CPointer_loadObjptrAcquire => true
        | CPointer_lt => true
+       | CPointer_storeObjptrRelease => true
        | CPointer_sub => true
        | CPointer_toWord => true
        | Real_Math_acos _ => true

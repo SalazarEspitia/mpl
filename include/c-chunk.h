@@ -134,4 +134,10 @@ static inline Objptr CPointer_loadObjptrAcquire(CPointer field) {
   return __atomic_load_n((Objptr*)field, __ATOMIC_ACQUIRE);
 }
 
+/* A barriered update (ssa2-to-rssa.fun) stores the field with this after the write
+ * barrier's call, so the suspect bit the call set, or found set, comes first. */
+static inline void CPointer_storeObjptrRelease(CPointer field, Objptr src) {
+  __atomic_store_n((Objptr*)field, src, __ATOMIC_RELEASE);
+}
+
 #endif /* #ifndef _C_CHUNK_H_ */

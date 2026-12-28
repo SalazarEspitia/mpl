@@ -1205,9 +1205,15 @@ fun convert (program as S.Program.T {functions, globals, main, ...},
                                           {obj = Operand.ty (Base.object baseOp),
                                            dst = Operand.ty (Operand.Address dst),
                                            src = Operand.ty src}
+                                        (* A release store, after the barrier's call: the read
+                                         * barrier's fast path (below) relies on that order. *)
+                                        val relStore =
+                                          PrimApp {args = Vector.new2 (Operand.Address dst, src),
+                                                   dst = NONE,
+                                                   prim = Prim.CPointer_storeObjptrRelease}
                                       in
                                         split
-                                        (Vector.new0 (), Kind.CReturn {func = func}, theMove :: ss,
+                                        (Vector.new0 (), Kind.CReturn {func = func}, relStore :: ss,
                                          fn l =>
                                          (ss',
                                           Transfer.CCall {args = args,
@@ -1984,10 +1990,10 @@ fun convert (program as S.Program.T {functions, globals, main, ...},
                                                 (ss'', Bind stuff) => (ss'', stuff)
                                               | _ => Error.bug "SsaToRssa.translateStatementsTransfer: Select with read barrier: no final Bind statement"
                                             (* optimistically perform the read first, as an acquire load, so the
-                                             * suspect-bit test below can't be done first. A writer sets the bit
-                                             * (in the write barrier's call) before it stores the field, so a reader
-                                             * that sees the new field sees the bit and takes the read barrier.
-                                             * Keep that order on the writer's side. *)
+                                             * suspect-bit test below can't be done first. A writer sets the bit, or
+                                             * finds it set, before it stores the field (a release store, or a
+                                             * compare-and-swap), so a reader that sees the new field sees the bit
+                                             * and takes the read barrier. Keep that order on the writer's side. *)
                                             val optVar = Var.newNoname ()
                                             val optVarOp = Operand.Var {var = optVar, ty = ty}
                                             val optRead = PrimApp {args = Vector.new1 (Operand.Address field),

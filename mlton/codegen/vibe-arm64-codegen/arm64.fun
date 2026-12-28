@@ -186,7 +186,7 @@ structure Instr =
       datatype loadop =
          LDR | LDRB | LDRH | LDRSW
        | LDAR | LDAXR | LDAXRB | LDAXRH
-      datatype storeop = STR | STRB | STRH
+      datatype storeop = STLR | STR | STRB | STRH
       datatype storexop = STLXR | STLXRB | STLXRH
       datatype pairop = LDP | STP
 
@@ -261,7 +261,7 @@ structure Instr =
           | LDAR => "ldar" | LDAXR => "ldaxr" | LDAXRB => "ldaxrb" | LDAXRH => "ldaxrh"
 
       val storeop =
-         fn STR => "str" | STRB => "strb" | STRH => "strh"
+         fn STLR => "stlr" | STR => "str" | STRB => "strb" | STRH => "strh"
 
       val storexop =
          fn STLXR => "stlxr" | STLXRB => "stlxrb" | STLXRH => "stlxrh"

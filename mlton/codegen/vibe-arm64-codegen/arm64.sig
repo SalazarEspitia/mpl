@@ -132,7 +132,7 @@ signature ARM64 =
             datatype loadop =
                LDR | LDRB | LDRH | LDRSW
              | LDAR | LDAXR | LDAXRB | LDAXRH
-            datatype storeop = STR | STRB | STRH
+            datatype storeop = STLR | STR | STRB | STRH
             datatype storexop = STLXR | STLXRB | STLXRH
             datatype pairop = LDP | STP
 

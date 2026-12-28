@@ -38,6 +38,9 @@ signature VIBE_ARM64_ITEMS =
                   src: Analysis.Machine.Operand.t}
          (* a definition that was folded into the previous item *)
        | Defined of Analysis.Machine.Operand.t
+         (* CPointer_storeObjptrRelease, which has no result *)
+       | StoreRelease of {addr: Analysis.Machine.Operand.t,
+                          src: Analysis.Machine.Operand.t}
 
       (* the items of a block *)
       val ofBlock: Analysis.t * Analysis.Machine.Block.t -> t list

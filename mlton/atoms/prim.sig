@@ -52,6 +52,7 @@ signature PRIM =
        | CPointer_setObjptr (* to rssa *)
        | CPointer_setReal of RealSize.t (* to rssa *)
        | CPointer_setWord of WordSize.t (* to rssa *)
+       | CPointer_storeObjptrRelease (* codegen *)
        | CPointer_sub (* codegen *)
        | CPointer_toWord (* codegen *)
        | Exn_extra (* implement exceptions *)
