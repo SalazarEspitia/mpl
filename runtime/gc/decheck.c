@@ -390,7 +390,6 @@ void make_entangled(
 
   struct ManageEntangledArgs* mea = (struct ManageEntangledArgs*) rawArgs;
 
-  HM_chunk chunk = HM_getChunkOf(objptrToPointer(ptr, NULL));
   // if (!decheckIsOrdered(mea->root, allocator)) {
   //   // while managing entanglement, we stay ordered wrt the root of the entanglement
   //   return;
@@ -424,6 +423,11 @@ void make_entangled(
     }
     if (pinChange && addToRemSet)
     {
+      /* The chunk of new_ptr, not of ptr: when the owner's local collection
+       * has moved the object, the pin is on the to-space copy, and an entry
+       * filed at the from-space heap can be dropped by that collection's
+       * walk of its remembered set. */
+      HM_chunk chunk = HM_getChunkOf(objptrToPointer(new_ptr, NULL));
       struct HM_remembered remElem_ = {.object = new_ptr, .from = BOGUS_OBJPTR};
       HM_HH_rememberAtLevel(s, HM_getLevelHead(chunk), &(remElem_), true);
       assert (HM_HH_getDepth(HM_getLevelHead(chunk)) != 1);
