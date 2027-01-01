@@ -405,7 +405,9 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
                          | Exp.PrimApp {prim = Prim.Array_cas _, args, ...} =>
                               Type.deArray (getTy (value (Vector.sub (args, 0))))
                          | Exp.PrimApp {prim = Prim.CFunction _, ...} =>
-                              getTy (TypeInfo.fromType ty)
+                              if Type.equals (ty, primBoolTy)
+                                 then ty
+                                 else getTy (TypeInfo.fromType ty)
                          | Exp.PrimApp {prim = Prim.Spork_getData _, ...} =>
                               getTy (sporkDataValue ty)
                          | _ => ty)
@@ -505,7 +507,7 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
                           end))))
          end
 
-      val _ = Vector.foreach (oldDatatypes, TypeInfo.remWhole o Datatype.tycon)
+      val _ = Vector.foreach (oldDatatypes, fn Datatype.T {tycon, ...} => TypeInfo.remWhole tycon)
       val _ = Control.diagnostics
          (fn display =>
             let
