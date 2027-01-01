@@ -146,26 +146,47 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
       val {get = sporkDataValue: Type.t -> TypeInfo.t, ...} =
          Property.get (Type.plist, Property.initFun TypeInfo.fromType)
 
-      (* A C function can store a value it is given, in an object or elsewhere,
-       * and return it later: the scheduler's deque does, with ABP_deque_push_bot
-       * and ABP_deque_try_pop_bot. So all the values of a datatype that are
-       * passed to or returned from C functions share one TypeInfo.t. For the C
-       * functions that take or return a bool, false must be 0 and true 1, so
-       * these remain bools. *)
-      val {get = cFunctionTyconValue: Tycon.t -> TypeInfo.t, ...} =
-         Property.get (Tycon.plist, Property.initFun (fn tycon =>
-            if Tycon.equals (tycon, primBoolTycon)
-               then primBoolInfo
-               else TypeInfo.Fresh (TypeInfo.newFresh (tycon, []))))
-      fun cFunctionValue (ty: Type.t): TypeInfo.t =
-         case Type.dest ty of
-              Type.Datatype tycon => cFunctionTyconValue tycon
-            | Type.Tuple ts => TypeInfo.Tuple (Vector.map (ts, cFunctionValue))
-            | Type.Array t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Array)
-            | Type.Ref t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Ref)
-            | Type.Vector t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Vector)
-            | Type.Weak t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Weak)
-            | _ => TypeInfo.Unchanged ty
+      (* The values of a datatype that one call of a C function takes or
+       * returns share one TypeInfo.t: the function can store an argument in an
+       * object that is another argument, or return what it finds there. Values
+       * of different calls are related only through the objects they share. For
+       * the C functions that take or return a bool, false must be 0 and true 1,
+       * so these remain bools. *)
+      fun cFunctionValues (): Type.t -> TypeInfo.t =
+         let
+            val seen: (Tycon.t * TypeInfo.t) list ref = ref []
+            fun tyconValue tycon =
+               if Tycon.equals (tycon, primBoolTycon)
+                  then primBoolInfo
+                  else case List.peek (!seen, fn (tycon', _) => Tycon.equals (tycon, tycon')) of
+                          SOME (_, ti) => ti
+                        | NONE =>
+                             let
+                                val ti = TypeInfo.Fresh (TypeInfo.newFresh (tycon, []))
+                                val _ = List.push (seen, (tycon, ti))
+                             in
+                                ti
+                             end
+            fun loop ty =
+               case Type.dest ty of
+                    Type.Datatype tycon => tyconValue tycon
+                  | Type.Tuple ts => TypeInfo.Tuple (Vector.map (ts, loop))
+                  | Type.Array t => TypeInfo.Heap (loop t, TypeInfo.Array)
+                  | Type.Ref t => TypeInfo.Heap (loop t, TypeInfo.Ref)
+                  | Type.Vector t => TypeInfo.Heap (loop t, TypeInfo.Vector)
+                  | Type.Weak t => TypeInfo.Heap (loop t, TypeInfo.Weak)
+                  | _ => TypeInfo.Unchanged ty
+         in
+            loop
+         end
+      fun cFunctionResult {args, cargs, resultType} =
+         let
+            val cFunctionValue = cFunctionValues ()
+            val _ = Vector.foreach2 (args, cargs, fn (arg, carg) =>
+               TypeInfo.coerce (arg, cFunctionValue carg))
+         in
+            cFunctionValue resultType
+         end
 
       fun primApp {args, prim, resultType, resultVar=_, targs} =
          let
@@ -256,12 +277,7 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
                | Prim.MLton_equal => equalPrim args
                | Prim.MLton_eq => equalPrim args
                | Prim.CFunction (CFunction.T {args=cargs, ...}) =>
-                  let
-                     val _ = Vector.foreach2 (args, cargs, fn (arg, carg) =>
-                       TypeInfo.coerce (arg, cFunctionValue carg))
-                  in
-                    cFunctionValue resultType
-                  end
+                  cFunctionResult {args = args, cargs = cargs, resultType = resultType}
                | _ => default ()
          end
       val { value, func, ... } =
@@ -377,8 +393,10 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
                               Type.deRef (getTy (value (Vector.sub (args, 0))))
                          | Exp.PrimApp {prim = Prim.Array_cas _, args, ...} =>
                               Type.deArray (getTy (value (Vector.sub (args, 0))))
-                         | Exp.PrimApp {prim = Prim.CFunction _, ...} =>
-                              getTy (cFunctionValue ty)
+                         | Exp.PrimApp {prim = Prim.CFunction (CFunction.T {args = cargs, ...}), args, ...} =>
+                              getTy (cFunctionResult {args = Vector.map (args, value),
+                                                      cargs = cargs,
+                                                      resultType = ty})
                          | Exp.PrimApp {prim = Prim.Spork_getData _, ...} =>
                               getTy (sporkDataValue ty)
                          | _ => ty)
