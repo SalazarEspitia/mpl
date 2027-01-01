@@ -1158,6 +1158,50 @@ objptr relocateObject(
 }
 
 /* ========================================================================= */
+
+/* Write the new address of op back into *opp, unless another task stored
+ * into the field since the collection read it: markAndAdd scans, in place,
+ * objects other tasks can reach. Leaving it is as if that store came just
+ * after. The copying phase (forwardHHObjptr) keeps plain stores: no other
+ * task writes the fields it updates. */
+static inline void writeBackField(objptr *opp, objptr op, objptr newOp)
+{
+  (void)__sync_bool_compare_and_swap(opp, op, newOp);
+}
+
+/* Is op pinned, but in a chunk this collection is about to free?
+ *
+ * A pinned object in scope survives the collection only if the collection
+ * reaches it, through a remembered-set entry or from the roots: its chunk is
+ * then moved to args->pinned[d] and marked pinnedDuringCollection. Every other
+ * chunk of the from-space is freed. An object can keep its pin bits without
+ * being reached: a CC drops the remembered-set entry of a PIN_ANY object whose
+ * unpin depth is at least its depth, without unpinning it (see the comment in
+ * forwardHHObjptr), and make_entangled pins objects reached through an
+ * immutable object without adding an entry.
+ */
+static bool isPinnedInFreedChunk(objptr op, struct ForwardHHObjptrArgs *args)
+{
+  HM_chunk chunk = (HM_chunk)blockOf(objptrToPointer(op, NULL));
+  /* STOPGAP: a suspect entry can still point into a freed chunk, via
+   * the parallel join clear (an LGC between ES_takeClearSet and
+   * committing the clear set). Once that is fixed, this should become:
+   *   assert(CHUNK_MAGIC == chunk->magic);
+   * This check doesn't make stale entries safe: the object's header was
+   * already read in copySuspect; also, any reused block will pass the
+   * check. */
+  if (CHUNK_MAGIC != chunk->magic)
+    return FALSE;
+  if (chunk->pinnedDuringCollection
+      || NULL == chunk->levelHead)
+    return FALSE;
+  HM_HierarchicalHeap hh = HM_getLevelHead(chunk);
+  uint32_t depth = HM_HH_getDepth(hh);
+  return depth >= args->minDepth
+      && depth <= args->maxDepth
+      && args->fromSpace[depth] == hh;
+}
+
 void copySuspect(
   GC_state s,
   __attribute__((unused)) objptr *opp,
@@ -1171,12 +1215,17 @@ void copySuspect(
   if (hasFwdPtr(p))
   {
     new_ptr = getFwdPtr(p);
+    /* the entry now points into the copy's chunk */
+    ES_countSuspect(new_ptr);
+    ES_uncountSuspect(op);
   }
-  else if (!isPinned(op))
+  else if (!isPinned(op) || isPinnedInFreedChunk(op, args))
   {
-    /* the suspect does not have a fwd-ptr and is not pinned
-     * ==> its garbage, so skip it
+    /* the suspect does not have a fwd-ptr, and is either not pinned or pinned
+     * in a chunk this collection frees ==> its garbage, so skip it. (Keeping
+     * the entry would leave it pointing into a freed chunk.)
      */
+    ES_uncountSuspect(op);
     return;
   }
   uint32_t opDepth = args->toDepth;
@@ -1225,7 +1274,7 @@ void markAndAdd(
     assert(!hasFwdPtr(objptrToPointer(fop, NULL)));
     assert(isObjptrInToSpace(fop, args));
     assert(HM_getObjptrDepth(fop) == opDepth);
-    *opp = fop; // SAM_UNSAFE :: potential bug here because race with reader
+    writeBackField(opp, op, fop);
     return;
   }
   else if (CC_isPointerMarked(p)) {
@@ -1263,7 +1312,7 @@ void markAndAdd(
     if (relocateSuccess)
     {
       chunk->retireChunk = true;
-      *opp = op_new;
+      writeBackField(opp, op, op_new);
       assert(!hasFwdPtr(objptrToPointer(op_new, NULL)));
       CC_workList_push(s, &(args->worklist), op_new);
     }
@@ -1404,6 +1453,13 @@ void LGC_markAndScan(
   uint32_t opDepth = HM_HH_getDepth(HM_getLevelHead(chunk));
   assert(!hasFwdPtr(p));
   assert(isPinned(op));
+
+  /* Several entries, or a field, can reach this object. A marked object on a
+   * kept chunk was already scanned (marking, keeping the chunk and queueing
+   * the fields happen together): don't queue its fields again. Test before
+   * addEntangledToRemSet sets the mark. */
+  assert(!CC_isPointerMarked(p) || chunk->pinnedDuringCollection);
+  bool alreadyScanned = chunk->pinnedDuringCollection && CC_isPointerMarked(p);
   addEntangledToRemSet(s, op, opDepth, args);
 
   if (!isObjptrInToSpace(op, args) && !chunk->pinnedDuringCollection)
@@ -1418,6 +1474,11 @@ void LGC_markAndScan(
         HM_HH_getChunkList(args->fromSpace[opDepth]),
         chunk);
     HM_appendChunk(&(args->pinned[opDepth]), chunk);
+  }
+
+  if (alreadyScanned) {
+    assert(pinType(getHeader(p)) == PIN_ANY);
+    return;
   }
 
   CC_workList_push(s, &(args->worklist), op);
@@ -1555,10 +1616,6 @@ void tryUnpinOrKeepPinned(GC_state s, HM_remembered remElem, void *rawArgs)
   assert(opDepth <= args->maxDepth);
   HM_HierarchicalHeap hh = HM_getLevelHead(chunk);
   assert(args->fromSpace[opDepth] == hh);
-  if (chunk->pinnedDuringCollection)
-    assert(listContainsChunk(&(args->pinned[opDepth]), chunk));
-  else
-    assert(hhContainsChunk(args->fromSpace[opDepth], chunk));
   assert(HM_getObjptrDepth(op) == opDepth);
   assert(HM_getLevelHead(chunk) == args->fromSpace[opDepth]);
 #endif
@@ -1590,6 +1647,13 @@ void tryUnpinOrKeepPinned(GC_state s, HM_remembered remElem, void *rawArgs)
       LOG(LM_HH_PROMOTION, LL_INFO,
           "forgetting remset entry from " FMTOBJPTR " to " FMTOBJPTR,
           remElem->from, op);
+
+      /* make_entangled lowers the unpin depth of everything it pins PIN_ANY but
+       * remembers only its root, so this entry may be all that reaches a
+       * PIN_ANY object: keep the object (LGC_markAndScan remembers it); the
+       * entry can go. */
+      if (pinType(getHeader(objptrToPointer(op, NULL))) == PIN_ANY)
+        LGC_markAndScan(s, remElem, rawArgs);
 
       return;
     }
@@ -1782,8 +1846,7 @@ void forwardHHObjptr(
   if (isPinned(op) && unpinDepthOf(op) < opDepth)
   {
     // This is a truly pinned object
-    assert(listContainsChunk(&(args->pinned[opDepth]),
-                             HM_getChunkOf(objptrToPointer(op, NULL))));
+    assert(HM_getChunkOf(objptrToPointer(op, NULL))->pinnedDuringCollection);
     return;
   }
   else
