@@ -19,6 +19,7 @@ PRIVATE Word64 Parallel_getTimeInGC (GC_state s);
 PRIVATE Int8 Parallel_fetchAndAdd8 (pointer p, Int8 v);
 PRIVATE Int16 Parallel_fetchAndAdd16 (pointer p, Int16 v);
 PRIVATE Int32 Parallel_fetchAndAdd32 (pointer p, Int32 v);
+PRIVATE void Parallel_storeRelease8 (Pointer p, Word8 v);
 PRIVATE Int64 Parallel_fetchAndAdd64 (pointer p, Int64 v);
 
 PRIVATE Int8 Parallel_arrayFetchAndAdd8 (pointer p, GC_sequenceLength i, Int8 v);

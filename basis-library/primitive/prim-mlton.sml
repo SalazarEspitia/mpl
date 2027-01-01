@@ -227,6 +227,9 @@ structure Parallel =
       val compareAndSwap =
         _prim "Ref_cas": 'a ref * 'a * 'a -> 'a;
 
+      val storeRelease8 =
+         _import "Parallel_storeRelease8" impure private: Word8.word ref * Word8.word -> unit;
+
       val arrayCompareAndSwap =
         _prim "Array_cas": 'a array * SeqIndex.int * 'a * 'a -> 'a;
    end

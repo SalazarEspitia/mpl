@@ -148,6 +148,10 @@ uint64_t Parallel_getTimeInGC (GC_state s) {
   return gcTime;
 }
 
+void Parallel_storeRelease8 (Pointer p, Word8 v) {
+  __atomic_store_n ((Word8*)p, v, __ATOMIC_RELEASE);
+}
+
 // fetchAndAdd implementations
 
 Int8 Parallel_fetchAndAdd8 (pointer p, Int8 v) {

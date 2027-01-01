@@ -35,14 +35,12 @@ structure One:
                       staticIsInUse = ref 0w0}
 
       val cas = Primitive.MLton.Parallel.compareAndSwap
+      val storeRelease = Primitive.MLton.Parallel.storeRelease8
 
       fun use (T {more, static, staticIsInUse}, f) =
          let
             val () = Primitive.MLton.Thread.atomicBegin ()
-            val claimed =
-               (!staticIsInUse) = 0w0
-               andalso
-               0w0 = cas (staticIsInUse, 0w0, 0w1)
+            val claimed = 0w0 = cas (staticIsInUse, 0w0, 0w1)
             val d =
                if not claimed then
                   (Primitive.MLton.Thread.atomicEnd ();
@@ -52,6 +50,6 @@ structure One:
                    static)
         in
            DynamicWind.wind (fn () => f d,
-                             fn () => if claimed then staticIsInUse := 0w0 else ())
+                             fn () => if claimed then storeRelease (staticIsInUse, 0w0) else ())
         end
    end
