@@ -635,6 +635,7 @@ struct
         (* double check... hopefully correct, not off by one? *)
         val _ = push (NewThread (rightSideThread, tidParent, depth))
         val _ = HH.setDepth (thread, depth + 1)
+        val _ = HH.forceLeftHeap (myWorkerId (), thread)
 
         (* NOTE: off-by-one on purpose. Runtime depths start at 1. *)
         val _ = recordForkDepth depth
@@ -735,6 +736,7 @@ struct
         (* double check... hopefully correct, not off by one? *)
         val _ = push (NormalTask (g', tidParent, depth))
         val _ = HH.setDepth (thread, depth + 1)
+        val _ = HH.forceLeftHeap (myWorkerId (), thread)
 
         (* NOTE: off-by-one on purpose. Runtime depths start at 1. *)
         val _ = recordForkDepth depth
