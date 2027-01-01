@@ -432,7 +432,7 @@ void make_entangled(
      * root skipped here stays at or above its depth until a later walk
      * lowers it again, and that walk answers for it. */
     if (addToRemSet
-        && (pinChange || unpinDepth < HM_HH_getDepth(HM_getLevelHead(chunk))))
+        && headerChange)
     {
       struct HM_remembered remElem_ = {.object = new_ptr, .from = BOGUS_OBJPTR};
       HM_HH_rememberAtLevel(s, HM_getLevelHead(chunk), &(remElem_), true);
