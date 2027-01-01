@@ -109,6 +109,7 @@ HM_chunk HM_initializeChunk(pointer start, pointer end) {
   chunk->decheckState = DECHECK_BOGUS_TID;
   chunk->retireChunk = FALSE;
   chunk->magic = CHUNK_MAGIC;
+  chunk->numSuspects = 0;
 
 #if ASSERT
   /* clear out memory to quickly catch some memory safety errors */
@@ -182,6 +183,10 @@ void HM_freeChunkWithInfo(
   writeFreedBlockInfoFnClosure f,
   enum BlockPurpose purpose)
 {
+  /* No suspect entry points into a chunk that is being freed: whichever
+   * collection frees an object has seen its entry and dropped it, or (a
+   * concurrent collection) keeps the chunk instead. See ES_countSuspect. */
+  assert(0 == chunk->numSuspects);
 
   struct writeChunkInfoArgs args;
   if (NULL != f) {
@@ -585,7 +590,7 @@ void HM_appendChunkList(HM_chunkList list1, HM_chunkList list2) {
   list2->lastChunk = NULL;
 #endif
 
-  HM_assertChunkListInvariants(list1);
+  HM_assertChunkListEnds(list1);
 }
 
 void HM_updateChunkFrontierInList(
@@ -644,8 +649,31 @@ void HM_assertChunkListInvariants(HM_chunkList chunkList) {
   // assert(chunkList->size == size);
   // assert(chunkList->usedSize == usedSize);
 }
+
+static void assertChunkLinksOkay(HM_chunk chunk) {
+  assert(HM_getChunkStart(chunk) <= chunk->frontier);
+  assert(chunk->frontier <= chunk->limit);
+  if (NULL != chunk->nextChunk)
+    assert(chunk->nextChunk->prevChunk == chunk);
+  if (NULL != chunk->prevChunk)
+    assert(chunk->prevChunk->nextChunk == chunk);
+}
+
+void HM_assertChunkListEnds(HM_chunkList chunkList) {
+  HM_chunk first = chunkList->firstChunk;
+  HM_chunk last = chunkList->lastChunk;
+  assert((NULL == first) == (NULL == last));
+  if (NULL == first)
+    return;
+  assert(NULL == last->nextChunk);
+  assertChunkLinksOkay(first);
+  assertChunkLinksOkay(last);
+}
 #else
 void HM_assertChunkListInvariants(HM_chunkList chunkList) {
+  ((void)(chunkList));
+}
+void HM_assertChunkListEnds(HM_chunkList chunkList) {
   ((void)(chunkList));
 }
 #endif /* ASSERT */
