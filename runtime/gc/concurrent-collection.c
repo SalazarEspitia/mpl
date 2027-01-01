@@ -77,6 +77,157 @@ void CC_writeFreeChunkInfo(
 }
 
 
+/* probe-cc-join: TEST ONLY, not for merging (fork PR 70). Forces the
+ * join path where a parent whose registration was skipped still has a
+ * rootList and gets CC_DONE (promoteChunks), so a write barrier pushes onto
+ * a list no CC reads. Off unless MPL_CCJ_DEPTH=D is set (D = 0: count only):
+ *  - D >= 1: every HM_HH_registerCont skips (after its CC_initStack, as the
+ *    policy does), except the first one at depth D+1, which registers;
+ *  - that CC waits before its CC_DONE until a push onto a join parent's
+ *    list (MPL_CCJ_WANT=other: from a processor other than the joiner's),
+ *    or MPL_CCJ_HOLD_MS (default 3000) pass;
+ *  - MPL_CCJ_UAF=1: that other-processor push, after its NULL test, waits
+ *    until mergeCompletedCCs has freed the list (or the same timeout).
+ * Prints its counts to stderr at exit. */
+enum { CCJ_SKIP, CCJ_FORCED, CCJ_JOIN, CCJ_PUSH, CCJ_OTHER, CCJ_FREE,
+       CCJ_TIMEOUT, CCJ_UAFWAIT, CCJ_N };
+static long ccj_n[CCJ_N];
+static int ccj_state = 0;  /* 0 unread, 1 reading, 2 off, 3 on */
+static uint32_t ccj_depth = 0;
+static long ccj_hold_ms = 3000;
+static bool ccj_want_other = FALSE;
+static bool ccj_uaf = FALSE;
+static int ccj_forced = 0;
+static void *ccj_held = NULL;        /* heap of the forced CC */
+static void *ccj_parent = NULL;      /* parent's ConcurrentPackage */
+static int32_t ccj_joiner = -1;
+static int ccj_freed = 0;
+static int ccj_uaf_taken = 0;
+
+static void ccj_count(int i) { __atomic_fetch_add(&ccj_n[i], 1, __ATOMIC_SEQ_CST); }
+static long ccj_get(int i) { return __atomic_load_n(&ccj_n[i], __ATOMIC_SEQ_CST); }
+
+static long ccj_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return (long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static void ccj_report(void) {
+  fprintf(stderr,
+    "ccj-probe: depth %u want %s uaf %d skipped %ld forced %ld joins %ld "
+    "pushes %ld other %ld freed %ld timeouts %ld uafwaits %ld\n",
+    ccj_depth, ccj_want_other ? "other" : "same", (int)ccj_uaf,
+    ccj_get(CCJ_SKIP), ccj_get(CCJ_FORCED), ccj_get(CCJ_JOIN),
+    ccj_get(CCJ_PUSH), ccj_get(CCJ_OTHER), ccj_get(CCJ_FREE),
+    ccj_get(CCJ_TIMEOUT), ccj_get(CCJ_UAFWAIT));
+}
+
+static bool ccj_enabled(void) {
+  int st = __atomic_load_n(&ccj_state, __ATOMIC_SEQ_CST);
+  if (st == 0) {
+    int expect = 0;
+    if (__atomic_compare_exchange_n(&ccj_state, &expect, 1, FALSE,
+                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+      const char *d = getenv("MPL_CCJ_DEPTH");
+      const char *h = getenv("MPL_CCJ_HOLD_MS");
+      const char *w = getenv("MPL_CCJ_WANT");
+      const char *u = getenv("MPL_CCJ_UAF");
+      ccj_depth = d ? (uint32_t)atoi(d) : 0;
+      if (h) ccj_hold_ms = atol(h);
+      ccj_want_other = (w != NULL && 0 == strcmp(w, "other"));
+      ccj_uaf = (u != NULL && 0 == strcmp(u, "1"));
+      st = (d != NULL) ? 3 : 2;
+      if (st == 3) atexit(ccj_report);
+      __atomic_store_n(&ccj_state, st, __ATOMIC_SEQ_CST);
+    }
+  }
+  while (st < 2) st = __atomic_load_n(&ccj_state, __ATOMIC_SEQ_CST);
+  return st == 3;
+}
+
+/* registerCont: -1 skip, 1 register, 0 the policy decides. */
+static int ccj_force(uint32_t depth) {
+  if (!ccj_enabled() || ccj_depth == 0) return 0;
+  int expect = 0;
+  if (depth == ccj_depth + 1
+      && __atomic_compare_exchange_n(&ccj_forced, &expect, 1, FALSE,
+                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+    return 1;
+  return -1;
+}
+
+static void ccj_on_register(void *heap, int force) {
+  if (force > 0) {
+    __atomic_store_n(&ccj_held, heap, __ATOMIC_SEQ_CST);
+    ccj_count(CCJ_FORCED);
+  }
+}
+
+static void ccj_on_skip(void) {
+  if (ccj_enabled()) ccj_count(CCJ_SKIP);
+}
+
+/* promoteChunks, outstanding-CC branch: parent just got CC_DONE. */
+static void ccj_on_join(GC_state s, ConcurrentPackage cp) {
+  if (!ccj_enabled() || NULL == cp->rootList) return;
+  __atomic_store_n(&ccj_joiner, s->procNumber, __ATOMIC_SEQ_CST);
+  __atomic_store_n(&ccj_parent, (void*)cp, __ATOMIC_SEQ_CST);
+  ccj_count(CCJ_JOIN);
+}
+
+/* Is cp's list one that no CC will read: CC_DONE, never closed? */
+static bool ccj_orphan(ConcurrentPackage cp) {
+  return __atomic_load_n(&(cp->ccstate), __ATOMIC_SEQ_CST) == CC_DONE
+    && NULL != cp->rootList
+    && !cp->rootList->allClosed;
+}
+
+/* CC_addToStack, after its NULL test. noinline: the caller rereads rootList. */
+static __attribute__((noinline)) void ccj_on_push(GC_state s, ConcurrentPackage cp) {
+  if (!ccj_enabled() || !ccj_orphan(cp)) return;
+  ccj_count(CCJ_PUSH);
+  if ((void*)cp != __atomic_load_n(&ccj_parent, __ATOMIC_SEQ_CST)
+      || s->procNumber == __atomic_load_n(&ccj_joiner, __ATOMIC_SEQ_CST))
+    return;
+  ccj_count(CCJ_OTHER);
+  int expect = 0;
+  if (!ccj_uaf
+      || !__atomic_compare_exchange_n(&ccj_uaf_taken, &expect, 1, FALSE,
+                                      __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+    return;
+  ccj_count(CCJ_UAFWAIT);
+  long t0 = ccj_ms();
+  while (!__atomic_load_n(&ccj_freed, __ATOMIC_SEQ_CST)
+         && ccj_ms() - t0 < ccj_hold_ms)
+    sched_yield();
+  fprintf(stderr, "ccj-probe: uaf push resumes, list freed %d\n",
+          __atomic_load_n(&ccj_freed, __ATOMIC_SEQ_CST));
+}
+
+/* mergeCompletedCCs, before CC_freeStack(completed). */
+static void ccj_on_free(ConcurrentPackage cp) {
+  if (!ccj_enabled()) return;
+  if (ccj_orphan(cp)) ccj_count(CCJ_FREE);
+  if ((void*)cp == __atomic_load_n(&ccj_parent, __ATOMIC_SEQ_CST)) {
+    __atomic_store_n(&ccj_parent, NULL, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&ccj_freed, 1, __ATOMIC_SEQ_CST);
+  }
+}
+
+/* CC_collectAtRoot, before CC_DONE: hold the forced CC open. */
+static void ccj_hold(void *heap) {
+  if (!ccj_enabled() || heap != __atomic_load_n(&ccj_held, __ATOMIC_SEQ_CST))
+    return;
+  long t0 = ccj_ms();
+  while (ccj_get(ccj_want_other ? CCJ_OTHER : CCJ_PUSH) == 0) {
+    if (ccj_ms() - t0 >= ccj_hold_ms) { ccj_count(CCJ_TIMEOUT); break; }
+    sched_yield();
+  }
+  __atomic_store_n(&ccj_held, NULL, __ATOMIC_SEQ_CST);
+}
+/* end probe-cc-join */
+
 void CC_initStack(GC_state s, ConcurrentPackage cp) {
   // don't re-initialize
   if(cp->rootList!=NULL) {
@@ -95,6 +246,7 @@ void CC_addToStack (GC_state s, ConcurrentPackage cp, pointer p) {
     // LOG(LM_HH_COLLECTION, LL_FORCE, "Concurrent Stack is not initialised\n");
     // CC_initStack(cp);
   }
+  ccj_on_push(s, cp); /* probe-cc-join */
   CC_stack_push(s, cp->rootList, (void*)p);
 }
 
@@ -555,6 +707,7 @@ void CC_collectAtRoot(GC_state s, pointer threadp, pointer hhp) {
     100.0 * (1.0 - (double)live / (double)afterSize),
     numObjectsMarked);
 
+  ccj_hold(heap); /* probe-cc-join */
   // HM_HH_getConcurrentPack(heap)->ccstate = CC_UNREG;
   __atomic_store_n(&(HM_HH_getConcurrentPack(heap)->ccstate), CC_DONE, __ATOMIC_SEQ_CST);
   // s->amInCC = FALSE;
