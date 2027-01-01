@@ -153,6 +153,33 @@ void Assignable_writeBarrier(
     }
   }
 
+#ifdef DETECT_ENTANGLEMENT
+  /* A deletion barrier: another task may be reading the value this store
+   * overwrites. If dst is pinned and the value is this task's own, pin and
+   * remember the value as an entangled read would, down to dst's depth. */
+  if (dstHH->depth >= 1
+      && isObjptr(readVal)
+      && dst != s->wsQueue
+      && isPinned(dst)
+      && decheck(s, readVal))
+  {
+    uint32_t d = unpinDepthOf(dst);
+    uint32_t vd = HM_getObjptrDepth(readVal);
+    GC_header h = getHeader(objptrToPointer(readVal, NULL));
+    if (d >= 1 && vd > 1 && d <= vd
+        && (pinType(h) != PIN_ANY || unpinDepthOfH(h) > d))
+    {
+      struct ManageEntangledArgs mea = {
+        .reader = getThreadCurrent(s)->decheckState,
+        .root = HM_getChunkOf(objptrToPointer(readVal, NULL))->decheckState,
+        .unpinDepth = d,
+        .firstCall = true
+      };
+      make_entangled(s, &readVal, readVal, (void*) &mea);
+    }
+  }
+#endif
+
   /* If src does not reference an object, then no need to check for
    * down-pointers. */
   if (!isObjptr(src)){

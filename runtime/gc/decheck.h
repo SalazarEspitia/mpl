@@ -52,6 +52,7 @@ bool decheck(GC_state s, objptr ptr);
 bool decheckIsOrdered(GC_thread thread, decheck_tid_t t1);
 int lcaHeapDepth(decheck_tid_t t1, decheck_tid_t t2);
 objptr manage_entangled(GC_state s, objptr ptr, decheck_tid_t reader);
+void make_entangled(GC_state s, objptr *opp, objptr ptr, void *rawArgs);
 void traverseAndCheck(GC_state s, objptr *opp ,objptr op, void *rawArgs);
 #endif /* (defined (MLTON_GC_INTERNAL_FUNCS)) */
 
