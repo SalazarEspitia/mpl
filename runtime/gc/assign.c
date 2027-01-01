@@ -209,6 +209,10 @@ void Assignable_writeBarrier(
         HM_HierarchicalHeap dhh = HM_HH_getHeapAtDepth(s, getThreadCurrent(s), dd);
         ES_add(s, HM_HH_getSuspects(dhh), dst);
       }
+      /* On both paths, bit set here or found set: before the compiled code's
+       * store of the field, which is a relaxed atomic one. */
+      if (dd > 0)
+        __atomic_thread_fence(__ATOMIC_RELEASE);
     }
     else if(dstHH->depth != 0) {
       s->cumulativeStatistics->numEntanglements++;
