@@ -407,6 +407,9 @@ void HM_HHC_collectLocal(GC_state s, uint32_t desiredScope)
   Trace0(EVENT_PROMOTION_ENTER);
   timespec_now(&startTime);
 
+  /* Pairs with the fence in Assignable_readBarrier's re-validation. */
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+
   forwardHHObjptrArgs.concurrent = true;
   /* For each remembered entry, if possible, unpin and discard the entry.
    * otherwise, copy the remembered entry to the toSpace remembered set. */
