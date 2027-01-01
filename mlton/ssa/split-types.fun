@@ -102,8 +102,25 @@ struct
                  Error.bug (Layout.toString (Layout.fill [
                  Layout.str "SplitTypes.TypeInfo.coerce: Strange coercion: ",
                  layout from, Layout.str " coerced to ", layout to ]))
-      fun newFresh (tycon, cons) =
+      fun new (tycon, cons) =
         Equatable.new {tycon=tycon, cons=ref cons, hash=Random.word ()}
+      (* The one TypeInfo.t of each datatype that is not to be split *)
+      val {get = whole: Tycon.t -> {cons: con list ref, hash: word, tycon: Tycon.t} Equatable.t option,
+           set = setWhole, rem = remWhole, ...} =
+         Property.getSet (Tycon.plist, Property.initConst NONE)
+      fun keepWhole tycon =
+         case whole tycon of
+              SOME _ => ()
+            | NONE => setWhole (tycon, SOME (new (tycon, [])))
+      fun newFresh (tycon, cons) =
+         let
+            val eq = new (tycon, cons)
+            val _ = case whole tycon of
+                         NONE => ()
+                       | SOME eq' => coerce (Fresh eq, Fresh eq')
+         in
+            eq
+         end
       fun fromType (ty: Type.t) =
          case Type.dest ty of
               Type.Datatype tycon => Fresh (newFresh (tycon, []))
@@ -146,26 +163,33 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
       val {get = sporkDataValue: Type.t -> TypeInfo.t, ...} =
          Property.get (Type.plist, Property.initFun TypeInfo.fromType)
 
-      (* A C function can store a value it is given, in an object or elsewhere,
-       * and return it later: the scheduler's deque does, with ABP_deque_push_bot
-       * and ABP_deque_try_pop_bot. So all the values of a datatype that are
-       * passed to or returned from C functions share one TypeInfo.t. For the C
-       * functions that take or return a bool, false must be 0 and true 1, so
-       * these remain bools. *)
-      val {get = cFunctionTyconValue: Tycon.t -> TypeInfo.t, ...} =
-         Property.get (Tycon.plist, Property.initFun (fn tycon =>
-            if Tycon.equals (tycon, primBoolTycon)
-               then primBoolInfo
-               else TypeInfo.Fresh (TypeInfo.newFresh (tycon, []))))
-      fun cFunctionValue (ty: Type.t): TypeInfo.t =
-         case Type.dest ty of
-              Type.Datatype tycon => cFunctionTyconValue tycon
-            | Type.Tuple ts => TypeInfo.Tuple (Vector.map (ts, cFunctionValue))
-            | Type.Array t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Array)
-            | Type.Ref t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Ref)
-            | Type.Vector t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Vector)
-            | Type.Weak t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Weak)
-            | _ => TypeInfo.Unchanged ty
+      (* The datatypes that C functions take or return are not split: every
+       * value of such a datatype has one TypeInfo.t. *)
+      val _ =
+         let
+            fun loopTy ty =
+               case Type.dest ty of
+                    Type.Datatype tycon =>
+                       if Tycon.equals (tycon, primBoolTycon)
+                          then ()
+                          else TypeInfo.keepWhole tycon
+                  | Type.Tuple ts => Vector.foreach (ts, loopTy)
+                  | Type.Array t => loopTy t
+                  | Type.Ref t => loopTy t
+                  | Type.Vector t => loopTy t
+                  | Type.Weak t => loopTy t
+                  | _ => ()
+            fun loopStatement (Statement.T {exp, ty, ...}) =
+               case exp of
+                    Exp.PrimApp {prim = Prim.CFunction (CFunction.T {args, ...}), ...} =>
+                       (Vector.foreach (args, loopTy); loopTy ty)
+                  | _ => ()
+         in
+            Vector.foreach (globals, loopStatement)
+            ; List.foreach (functions, fn f =>
+                 Vector.foreach (#blocks (Function.dest f), fn Block.T {statements, ...} =>
+                    Vector.foreach (statements, loopStatement)))
+         end
 
       fun primApp {args, prim, resultType, resultVar=_, targs} =
          let
@@ -257,10 +281,13 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
                | Prim.MLton_eq => equalPrim args
                | Prim.CFunction (CFunction.T {args=cargs, ...}) =>
                   let
+                     (* for the C methods, we need false -> 0 and true -> 1 so they have to remain bools *)
                      val _ = Vector.foreach2 (args, cargs, fn (arg, carg) =>
-                       TypeInfo.coerce (arg, cFunctionValue carg))
+                       if Type.equals (carg, primBoolTy)
+                         then TypeInfo.coerce (arg, primBoolInfo)
+                         else ())
                   in
-                    cFunctionValue resultType
+                    default ()
                   end
                | _ => default ()
          end
@@ -378,7 +405,7 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
                          | Exp.PrimApp {prim = Prim.Array_cas _, args, ...} =>
                               Type.deArray (getTy (value (Vector.sub (args, 0))))
                          | Exp.PrimApp {prim = Prim.CFunction _, ...} =>
-                              getTy (cFunctionValue ty)
+                              getTy (TypeInfo.fromType ty)
                          | Exp.PrimApp {prim = Prim.Spork_getData _, ...} =>
                               getTy (sporkDataValue ty)
                          | _ => ty)
@@ -446,6 +473,7 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
 
       (* This needs to run after looping since the types/constructors were
        * duplicated at usage in the loops above *)
+      val oldDatatypes = datatypes
       val numOldDatatypes = Vector.length datatypes
       val datatypes =
          let
@@ -477,6 +505,7 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
                           end))))
          end
 
+      val _ = Vector.foreach (oldDatatypes, TypeInfo.remWhole o Datatype.tycon)
       val _ = Control.diagnostics
          (fn display =>
             let
