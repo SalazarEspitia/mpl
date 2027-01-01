@@ -510,7 +510,7 @@ HM_HierarchicalHeap HM_getLevelHead(HM_chunk chunk) {
   assert(chunk != NULL);
   assert(chunk->levelHead != NULL);
   assert(chunk->magic == CHUNK_MAGIC);
-  HM_UnionFindNode cursor = chunk->levelHead;
+  HM_UnionFindNode cursor = __atomic_load_n(&(chunk->levelHead), __ATOMIC_ACQUIRE);
   while (cursor->representative != NULL) {
     cursor = cursor->representative;
   }
