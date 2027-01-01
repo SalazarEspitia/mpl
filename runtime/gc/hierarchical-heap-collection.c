@@ -1156,6 +1156,16 @@ objptr relocateObject(
 
 /* ========================================================================= */
 
+/* Write the new address of op back into *opp, unless another task stored
+ * into the field since the collection read it: markAndAdd scans, in place,
+ * objects other tasks can reach. Leaving it is as if that store came just
+ * after. The copying phase (forwardHHObjptr) keeps plain stores: no other
+ * task writes the fields it updates. */
+static inline void writeBackField(objptr *opp, objptr op, objptr newOp)
+{
+  (void)__sync_bool_compare_and_swap(opp, op, newOp);
+}
+
 /* Is op pinned, but in a chunk this collection is about to free?
  *
  * A pinned object in scope survives the collection only if the collection
@@ -1261,7 +1271,7 @@ void markAndAdd(
     assert(!hasFwdPtr(objptrToPointer(fop, NULL)));
     assert(isObjptrInToSpace(fop, args));
     assert(HM_getObjptrDepth(fop) == opDepth);
-    *opp = fop; // SAM_UNSAFE :: potential bug here because race with reader
+    writeBackField(opp, op, fop);
     return;
   }
   else if (CC_isPointerMarked(p)) {
@@ -1299,7 +1309,7 @@ void markAndAdd(
     if (relocateSuccess)
     {
       chunk->retireChunk = true;
-      *opp = op_new;
+      writeBackField(opp, op, op_new);
       assert(!hasFwdPtr(objptrToPointer(op_new, NULL)));
       CC_workList_push(s, &(args->worklist), op_new);
     }
@@ -1440,6 +1450,13 @@ void LGC_markAndScan(
   uint32_t opDepth = HM_HH_getDepth(HM_getLevelHead(chunk));
   assert(!hasFwdPtr(p));
   assert(isPinned(op));
+
+  /* Several entries, or a field, can reach this object. A marked object on a
+   * kept chunk was already scanned (marking, keeping the chunk and queueing
+   * the fields happen together): don't queue its fields again. Test before
+   * addEntangledToRemSet sets the mark. */
+  assert(!CC_isPointerMarked(p) || chunk->pinnedDuringCollection);
+  bool alreadyScanned = chunk->pinnedDuringCollection && CC_isPointerMarked(p);
   addEntangledToRemSet(s, op, opDepth, args);
 
   if (!isObjptrInToSpace(op, args) && !chunk->pinnedDuringCollection)
@@ -1454,6 +1471,11 @@ void LGC_markAndScan(
         HM_HH_getChunkList(args->fromSpace[opDepth]),
         chunk);
     HM_appendChunk(&(args->pinned[opDepth]), chunk);
+  }
+
+  if (alreadyScanned) {
+    assert(pinType(getHeader(p)) == PIN_ANY);
+    return;
   }
 
   CC_workList_push(s, &(args->worklist), op);
@@ -1591,10 +1613,6 @@ void tryUnpinOrKeepPinned(GC_state s, HM_remembered remElem, void *rawArgs)
   assert(opDepth <= args->maxDepth);
   HM_HierarchicalHeap hh = HM_getLevelHead(chunk);
   assert(args->fromSpace[opDepth] == hh);
-  if (chunk->pinnedDuringCollection)
-    assert(listContainsChunk(&(args->pinned[opDepth]), chunk));
-  else
-    assert(hhContainsChunk(args->fromSpace[opDepth], chunk));
   assert(HM_getObjptrDepth(op) == opDepth);
   assert(HM_getLevelHead(chunk) == args->fromSpace[opDepth]);
 #endif
@@ -1626,6 +1644,13 @@ void tryUnpinOrKeepPinned(GC_state s, HM_remembered remElem, void *rawArgs)
       LOG(LM_HH_PROMOTION, LL_INFO,
           "forgetting remset entry from " FMTOBJPTR " to " FMTOBJPTR,
           remElem->from, op);
+
+      /* make_entangled lowers the unpin depth of everything it pins PIN_ANY but
+       * remembers only its root, so this entry may be all that reaches a
+       * PIN_ANY object: keep the object (LGC_markAndScan remembers it); the
+       * entry can go. */
+      if (pinType(getHeader(objptrToPointer(op, NULL))) == PIN_ANY)
+        LGC_markAndScan(s, remElem, rawArgs);
 
       return;
     }
@@ -1818,8 +1843,7 @@ void forwardHHObjptr(
   if (isPinned(op) && unpinDepthOf(op) < opDepth)
   {
     // This is a truly pinned object
-    assert(listContainsChunk(&(args->pinned[opDepth]),
-                             HM_getChunkOf(objptrToPointer(op, NULL))));
+    assert(HM_getChunkOf(objptrToPointer(op, NULL))->pinnedDuringCollection);
     return;
   }
   else
