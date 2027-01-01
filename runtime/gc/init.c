@@ -711,6 +711,10 @@ void GC_lateInit(GC_state s) {
   /* this has to happen AFTER pthread_setspecific for the main thread */
   HM_configChunks(s);
 
+#if defined(__linux__)
+  if (0 != syscall(__NR_membarrier, MEMBARRIER_CMD_REGISTER_PRIVATE_EXPEDITED, 0, 0))
+    DIE("membarrier can't be registered");
+#endif
   HH_EBR_init(s);
   HM_EBR_init(s);
 

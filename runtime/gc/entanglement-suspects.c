@@ -1,3 +1,8 @@
+#if defined(__linux__)
+#include <linux/membarrier.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 static inline bool suspicious_header(GC_header h) {
   return (1 == ((h & SUSPECT_MASK) >> SUSPECT_SHIFT));
 }
@@ -103,6 +108,12 @@ void ES_add(GC_state s, HM_chunkList es, objptr op)
     return;
   }
   s->cumulativeStatistics->numSuspectsMarked++;
+#if defined(__linux__)
+  /* Every other processor of this process passes a full barrier after the bit
+   * is set and before the caller stores the field. */
+  if (0 != syscall(__NR_membarrier, MEMBARRIER_CMD_PRIVATE_EXPEDITED, 0, 0))
+    DIE("membarrier failed");
+#endif
   ES_countSuspect(op);
   HM_storeInChunkListWithPurpose(s, es, &op, sizeof(objptr), BLOCK_FOR_SUSPECTS);
 }
