@@ -735,7 +735,9 @@ void HM_HHC_collectLocal(GC_state s, uint32_t desiredScope)
     HM_chunk chunk = level->firstChunk;
     while (chunk != NULL) {
       HM_chunk next = chunk->nextChunk;
-      if (chunk->retireChunk) {
+      /* Every chunk, not only those an object was moved out of: a reader may
+       * be inside the read barrier with an object of this chunk. */
+      if (true) {
         HM_EBR_retire(s, chunk);
         chunk->retireChunk = false;
       }
