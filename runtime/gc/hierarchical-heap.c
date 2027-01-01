@@ -1434,6 +1434,8 @@ void HM_HH_rememberAtLevel(GC_state s, HM_HierarchicalHeap hh, HM_remembered rem
 }
 
 
+void freeUnionFind (GC_state s, void *ptr);
+
 void HM_HH_freeAllDependants(
   GC_state s,
   HM_HierarchicalHeap hh,
@@ -1493,7 +1495,7 @@ void HM_HH_freeAllDependants(
         if (retireInsteadOfFree) {
           HH_EBR_retire(s, child);
         } else {
-          freeFixedSize(myUFAllocator, child);
+          freeUnionFind(s, child);
         }
         numFreed++;
 
