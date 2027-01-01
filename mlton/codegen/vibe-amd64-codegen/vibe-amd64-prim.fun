@@ -698,6 +698,18 @@ fun primApp ({access, emit = e}: t,
              | CPointer_diff => bin ("sub", false, ptr)
              | CPointer_equal => cmp (ptr, Cond.E, Cond.E)
              | CPointer_fromWord => move {dst = dst, src = a 0}
+             | CPointer_loadHeaderAfter =>
+                  (* A plain load: on x86-64 loads stay in order. *)
+                  let
+                     val d = target ()
+                     val m =
+                        case a 0 of
+                           Operand.Address z => addr (z, [rcx])
+                         | z => Emit.based (regOf (z, rcx, [rcx]), 0)
+                  in
+                     ld (dct, d, m)
+                     ; done d
+                  end
              | CPointer_loadObjptrAcquire =>
                   (* An acquire load: on x86-64 a plain load (loads stay in order). *)
                   let

@@ -426,9 +426,20 @@ fun primApp ({access, emit = e}: t,
              | CPointer_equal => cmp (I.CMP, ptr, Cond.EQ)
              | CPointer_fromWord => move {dst = dst, src = a 0}
              | CPointer_loadObjptrAcquire =>
-                  (* An acquire load (ldar takes only a base register). *)
-                  (emit (I.Load (I.LDAR, reg (d, dct), Addr.Base (x (v 0))))
+                  (* A plain load: CPointer_loadHeaderAfter orders the header's load after it. *)
+                  (emit (I.Load (I.LDR, reg (d, dct), Addr.Base (x (v 0))))
                    ; done ())
+             | CPointer_loadHeaderAfter =>
+                  (* The header's address depends on the field's value (x7 is 0), so
+                   * the processor can't load the header first. *)
+                  let
+                     val h = x (v 0)
+                     val w = x (v 1)
+                  in
+                     emit (I.Bin (I.EOR, R.X 7, w, Opnd.Reg w))
+                     ; emit (I.Load (I.LDR, reg (d, dct), Addr.Index (h, R.X 7, 0)))
+                     ; done ()
+                  end
              | CPointer_lt => cmp (I.CMP, ptr, Cond.LO)
              | CPointer_sub => addsub (false, ptr)
              | CPointer_toWord => move {dst = dst, src = a 0}

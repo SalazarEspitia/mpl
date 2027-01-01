@@ -134,4 +134,10 @@ static inline Objptr CPointer_loadObjptrAcquire(CPointer field) {
   return __atomic_load_n((Objptr*)field, __ATOMIC_ACQUIRE);
 }
 
+/* The header, loaded after v (the field's value). The load above orders them in C;
+ * vibe-arm64 uses an address dependency on v instead. */
+static inline Word64 CPointer_loadHeaderAfter(CPointer header, __attribute__((unused)) Objptr v) {
+  return *(Word64*)header;
+}
+
 #endif /* #ifndef _C_CHUNK_H_ */

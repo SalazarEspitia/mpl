@@ -1999,11 +1999,19 @@ fun convert (program as S.Program.T {functions, globals, main, ...},
                                              *)
                                             val mask = Operand.word
                                               (WordX.fromIntInf (0x40000000, WordSize.objptrHeader ()))
+                                            val hdrVar = Var.newNoname ()
+                                            val hdrRead = PrimApp
+                                              {args = Vector.new2
+                                                 (Operand.Address
+                                                   (Offset
+                                                    {base = varOp(Base.object base),
+                                                     offset = Runtime.headerOffset (),
+                                                     ty = Type.objptrHeader ()}),
+                                                  optVarOp),
+                                               dst = SOME (hdrVar, Type.objptrHeader ()),
+                                               prim = Prim.CPointer_loadHeaderAfter}
                                             val (crs, ctag) = Statement.andb
-                                              (Offset
-                                                 {base = varOp(Base.object base),
-                                                  offset = Runtime.headerOffset (),
-                                                  ty = Type.objptrHeader ()},
+                                              (Operand.Var {var = hdrVar, ty = Type.objptrHeader ()},
                                                mask)
                                             val (crs2, ctag2) = Statement.rshift
                                               (ctag,
@@ -2042,7 +2050,7 @@ fun convert (program as S.Program.T {functions, globals, main, ...},
                                                               func = func,
                                                               return = SOME slowBlock}}
                                             val new_transfer = Transfer.ifBoolE (ctag2, SOME false, {falsee = fastBlock, truee = slowBlockCall})
-                                            val new_ss = ss'' @ [optRead, crs, crs2]
+                                            val new_ss = ss'' @ [optRead, hdrRead, crs, crs2]
                                          in
                                             loop (i - 1, new_ss, new_transfer)
                                          end
