@@ -204,6 +204,13 @@ standard equality check for simple types (`char`, `int`, `word`, etc.) and
 a pointer equality check for other types (`array`, `string`, tuples, datatypes,
 etc.). The semantics are a bit murky.
 
+For `real` and `Real32.real`, equality is determined by comparing bits: `0.0`
+and `~0.0` are not equal, and a NaN is equal to a NaN with the same bits. To
+check whether the CAS succeeded, compare the original value with `x` in the
+same way (for example with `MLton.Real64.castToWord` or
+`MLton.Real32.castToWord`), not with `Real.==`, which can disagree with the CAS
+on these values.
+
 `arrayCompareAndSwap (a, i) (x, y)` behaves the same as `compareAndSwap` but
 on arrays instead of references. This performs a CAS at index `i` of array
 `a`, and does not read or write at any other locations of the array.
@@ -298,13 +305,6 @@ $ foo @mpl procs 4 set-affinity -- bar
 The basis library is inherited from (sequential) SML. It has not yet been 
 thoroughly scrubbed, and some functions may not be safe for parallelism
 ([#41](https://github.com/MPLLang/mpl/issues/41)).
-
-### Garbage Collection
-* ([#115](https://github.com/MPLLang/mpl/issues/115)) The GC is currently
-disabled at the "top level" (outside any calls to `ForkJoin.par`).
-For highly parallel programs, this has generally not been a problem so far,
-but it can cause a memory explosion for programs that are mostly (or entirely)
-sequential.
 
 ## Unsupported MLton Features
 Many [MLton-specific features](http://mlton.org/MLtonStructure) are
