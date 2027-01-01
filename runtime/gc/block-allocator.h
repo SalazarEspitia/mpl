@@ -17,6 +17,10 @@
 
 #if (defined (MLTON_GC_INTERNAL_TYPES))
 
+/** How many blocks a processor's allocator may allocate or free before it
+  * adds them to the shared count of blocks in use. */
+#define BLOCKS_IN_USE_BATCH 32
+
 enum BlockPurpose {
   BLOCK_FOR_HEAP_CHUNK,
   BLOCK_FOR_REMEMBERED_SET,
@@ -151,6 +155,11 @@ typedef struct BlockAllocator {
   size_t numBlocksAllocated[NUM_BLOCK_PURPOSES];
   size_t numBlocksFreed[NUM_BLOCK_PURPOSES];
 
+  /** Blocks allocated minus blocks freed here since this allocator last
+    * added its count to the global allocator's numBlocksInUse, which it does
+    * once this reaches BLOCKS_IN_USE_BATCH either way. */
+  long unpublishedBlocks;
+
   /** There are 3 fullness groups in each size class:
     *   0 is completely full, i.e. no free blocks available
     *   1 is nearly full, i.e. at least 1-emptinessFraction in use
@@ -167,6 +176,28 @@ typedef struct GlobalBlockAllocator {
   atomic_size_t numBlocksReleased;
   atomic_size_t numBlocksAllocated[NUM_BLOCK_PURPOSES];
   atomic_size_t numBlocksFreed[NUM_BLOCK_PURPOSES];
+
+  /** Blocks in use, as the processors have reported them in batches (see
+    * unpublishedBlocks), plus megablocks, which are added directly.
+    *
+    * What is counted: a block is in use from when its allocator records it
+    * until it records its free. A superblock's block is recorded by its
+    * owner (noteBlocksInUse) right after taking it and right after giving
+    * it back; a block freed by another processor counts until its owner
+    * takes it back. A megablock is recorded after it is taken (from its
+    * list or from mmap) and until just before it is given back (to its list
+    * or to the system). So no block is counted while another processor can
+    * take it, and none is counted twice.
+    *
+    * numBlocksInUse is within numberOfProcs * (BLOCKS_IN_USE_BATCH - 1)
+    * blocks of that count, either way, and maxBlocksInUse, the most it has
+    * been, within the same of its peak. The recorded count differs from the
+    * blocks actually held only while an allocation or a free is under way:
+    * by up to one superblock size class (2^(superblockThreshold-1) blocks)
+    * per processor, either way, and a megablock being taken or freed is
+    * left out of it, never counted extra. */
+  atomic_size_t numBlocksInUse;
+  atomic_size_t maxBlocksInUse;
 
   SubBlocks shared;
 
@@ -233,6 +264,11 @@ size_t queryBlocksInUse(GC_state s);
 /** The number of blocks mapped from the system and not yet released, not
   * counting each superblock's header block. */
 size_t queryBlocksMapped(GC_state s);
+
+/** The most blocks in use so far (maxBlocksInUse): within
+  * numberOfProcs * (BLOCKS_IN_USE_BATCH - 1) blocks of the peak of the
+  * blocks as their allocators record them; see numBlocksInUse. */
+size_t queryMaxBlocksInUse(GC_state s);
 
 Sampler newBlockUsageSampler(GC_state s);
 
