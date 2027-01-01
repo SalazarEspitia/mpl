@@ -49,6 +49,9 @@ objptr Assignable_readBarrier(
     return ptr;
   }
   // HM_EBR_leaveQuiescentState(s);
+  objptr loaded;
+retry:
+  loaded = ptr;
   if (!decheck(s, ptr))
   {
     assert (ES_contains(NULL, obj));
@@ -66,6 +69,19 @@ objptr Assignable_readBarrier(
     ptr = manage_entangled(s, ptr, getThreadCurrent(s)->decheckState);
   }
   // HM_EBR_enterQuiescentState(s);
+
+  /* Re-validate: the object is pinned and remembered now; if the field still
+   * holds it, its owner's next collection sees the entry. If not, the owner
+   * may have collected in between: start again from the field's new value. */
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  objptr now = __atomic_load_n(field, __ATOMIC_ACQUIRE);
+  if (now != loaded && now != ptr)
+  {
+    ptr = now;
+    if (!isObjptr(ptr))
+      return ptr;
+    goto retry;
+  }
   assert (!hasFwdPtr(objptrToPointer(ptr, NULL)));
 
   return ptr;
