@@ -205,7 +205,18 @@ void Assignable_writeBarrier(
             dst, src);
       }
 
-      if (dd > 0 && !ES_contains(NULL, dst)) {
+      /* dd == sd: two heaps at one depth of this task's lineage, which can
+       * only be a heap under CC and the newer one splitHeapForCC made (src
+       * is in the newer one; the other way returned above). Pin and remember
+       * as above: the newer heap's local collection doesn't trace the heap
+       * under CC. But don't mark dst a suspect. A task that reads dst without
+       * entanglement has both heaps in its lineage, so src isn't entangled
+       * for it; other tasks reach dst only through entanglement, which pins
+       * dst PIN_ANY and marks it (make_entangled) and keeps the mark until a
+       * join at the LCA's depth (clear_suspect). A mark here would last until
+       * the next join at dd and send every read of dst through the read
+       * barrier's slow path for nothing. */
+      if (dd > 0 && dd != sd && !ES_contains(NULL, dst)) {
         HM_HierarchicalHeap dhh = HM_HH_getHeapAtDepth(s, getThreadCurrent(s), dd);
         ES_add(s, HM_HH_getSuspects(dhh), dst);
       }
