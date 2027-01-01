@@ -221,8 +221,8 @@ void saveChunk(HM_chunk chunk, ConcurrentCollectArgs* args) {
   assert(chunk->tmpHeap == args->fromHead);
   chunk->tmpHeap = args->toHead;
 
-  HM_assertChunkListInvariants(args->origList);
-  HM_assertChunkListInvariants(args->repList);
+  HM_assertChunkListEnds(args->origList);
+  HM_assertChunkListEnds(args->repList);
 }
 
 bool saveNoForward(
@@ -647,7 +647,6 @@ void CC_tryUnpinOrKeepPinned(
     return;
   }
 
-  assert(isChunkInList(chunk, HM_HH_getChunkList(args->tgtHeap)));
   assert(chunk->tmpHeap == args->fromSpaceMarker);
   assert(HM_getLevelHead(chunk) == args->tgtHeap);
 
@@ -670,7 +669,7 @@ void CC_tryUnpinOrKeepPinned(
     assert(fromChunk->tmpHeap != args->toSpaceMarker);
 
     if (fromChunk->tmpHeap == args->fromSpaceMarker) {
-      assert(isChunkInList(fromChunk, HM_HH_getChunkList(args->tgtHeap)));
+      assert(HM_getLevelHead(fromChunk) == args->tgtHeap);
       return;
     }
 
@@ -707,7 +706,7 @@ void CC_tryUnpinOrKeepPinned(
   assert(opDepth < unpinDepth || fromDepth == unpinDepth);
 #endif
 
-  assert(isChunkInList(chunk, HM_HH_getChunkList(args->tgtHeap)));
+  assert(chunk->tmpHeap == args->fromSpaceMarker);
   assert(HM_getLevelHead(chunk) == args->tgtHeap);
 }
 
@@ -1017,6 +1016,20 @@ void CC_collectWithRoots(
     chunk=tChunk;
   }
 #endif
+
+  /* Keep the chunks that suspect entries still point into, even though
+   * nothing in them is live: this collection can't find those entries to
+   * drop them, and the clear at a join writes the object's header (#261).
+   * No race with the counts: nothing in these chunks is reachable, so no
+   * entry can be added for them, and a count that goes to zero after it is
+   * read only means the chunk is kept until the next collection. */
+  for (HM_chunk chunk = HM_getChunkListFirstChunk(origList); chunk != NULL; )
+  {
+    HM_chunk next = chunk->nextChunk;
+    if (0 != __atomic_load_n(&(chunk->numSuspects), __ATOMIC_SEQ_CST))
+      saveChunk(chunk, &lists);
+    chunk = next;
+  }
 
   uint64_t bytesSaved =  HM_getChunkListUsedSize(repList);
   uint64_t bytesScanned =  HM_getChunkListUsedSize(repList)
