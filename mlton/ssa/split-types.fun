@@ -146,6 +146,27 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
       val {get = sporkDataValue: Type.t -> TypeInfo.t, ...} =
          Property.get (Type.plist, Property.initFun TypeInfo.fromType)
 
+      (* A C function can store a value it is given, in an object or elsewhere,
+       * and return it later: the scheduler's deque does, with ABP_deque_push_bot
+       * and ABP_deque_try_pop_bot. So all the values of a datatype that are
+       * passed to or returned from C functions share one TypeInfo.t. For the C
+       * functions that take or return a bool, false must be 0 and true 1, so
+       * these remain bools. *)
+      val {get = cFunctionTyconValue: Tycon.t -> TypeInfo.t, ...} =
+         Property.get (Tycon.plist, Property.initFun (fn tycon =>
+            if Tycon.equals (tycon, primBoolTycon)
+               then primBoolInfo
+               else TypeInfo.Fresh (TypeInfo.newFresh (tycon, []))))
+      fun cFunctionValue (ty: Type.t): TypeInfo.t =
+         case Type.dest ty of
+              Type.Datatype tycon => cFunctionTyconValue tycon
+            | Type.Tuple ts => TypeInfo.Tuple (Vector.map (ts, cFunctionValue))
+            | Type.Array t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Array)
+            | Type.Ref t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Ref)
+            | Type.Vector t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Vector)
+            | Type.Weak t => TypeInfo.Heap (cFunctionValue t, TypeInfo.Weak)
+            | _ => TypeInfo.Unchanged ty
+
       fun primApp {args, prim, resultType, resultVar=_, targs} =
          let
             fun derefPrim args =
@@ -236,13 +257,10 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
                | Prim.MLton_eq => equalPrim args
                | Prim.CFunction (CFunction.T {args=cargs, ...}) =>
                   let
-                     (* for the C methods, we need false -> 0 and true -> 1 so they have to remain bools *)
                      val _ = Vector.foreach2 (args, cargs, fn (arg, carg) =>
-                       if Type.equals (carg, primBoolTy)
-                         then TypeInfo.coerce (arg, primBoolInfo)
-                         else ())
+                       TypeInfo.coerce (arg, cFunctionValue carg))
                   in
-                    default ()
+                    cFunctionValue resultType
                   end
                | _ => default ()
          end
@@ -351,14 +369,18 @@ fun transform (program as Program.T {datatypes, globals, functions, main}) =
             val newTy =
                case varopt of
                     NONE =>
-                       (* A CAS whose result is unused keeps its statement, for its
-                        * side effect, but has no variable to carry the result's new
-                        * type. The result has the type of the contents. *)
+                       (* A statement whose result is unused can stay, for its side
+                        * effect, but has no variable to carry the result's new
+                        * type. A CAS's result has the type of the contents. *)
                        (case exp of
                            Exp.PrimApp {prim = Prim.Ref_cas _, args, ...} =>
                               Type.deRef (getTy (value (Vector.sub (args, 0))))
                          | Exp.PrimApp {prim = Prim.Array_cas _, args, ...} =>
                               Type.deArray (getTy (value (Vector.sub (args, 0))))
+                         | Exp.PrimApp {prim = Prim.CFunction _, ...} =>
+                              getTy (cFunctionValue ty)
+                         | Exp.PrimApp {prim = Prim.Spork_getData _, ...} =>
+                              getTy (sporkDataValue ty)
                          | _ => ty)
                   | SOME var => getTy (value var)
             val newExp = loopExp (exp, newTy)
