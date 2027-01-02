@@ -39,10 +39,9 @@ structure One:
       fun use (T {more, static, staticIsInUse}, f) =
          let
             val () = Primitive.MLton.Thread.atomicBegin ()
-            val claimed =
-               (!staticIsInUse) = 0w0
-               andalso
-               0w0 = cas (staticIsInUse, 0w0, 0w1)
+            (* Only the CAS: a plain read first would race with other
+             * processors' CAS. *)
+            val claimed = 0w0 = cas (staticIsInUse, 0w0, 0w1)
             val d =
                if not claimed then
                   (Primitive.MLton.Thread.atomicEnd ();
@@ -51,7 +50,11 @@ structure One:
                   (Primitive.MLton.Thread.atomicEnd ();
                    static)
         in
+           (* A CAS, not :=: on Arm a plain store could let f's
+            * accesses to static land after the release. *)
            DynamicWind.wind (fn () => f d,
-                             fn () => if claimed then staticIsInUse := 0w0 else ())
+                             fn () => if claimed
+                                         then ignore (cas (staticIsInUse, 0w1, 0w0))
+                                      else ())
         end
    end
