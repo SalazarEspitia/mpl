@@ -185,7 +185,7 @@ structure Instr =
       datatype selop = CSEL | CSINC | FCSEL
       datatype loadop =
          LDR | LDRB | LDRH | LDRSW
-       | LDAXR | LDAXRB | LDAXRH
+       | LDAR | LDAXR | LDAXRB | LDAXRH
       datatype storeop = STR | STRB | STRH
       datatype storexop = STLXR | STLXRB | STLXRH
       datatype pairop = LDP | STP
@@ -258,7 +258,7 @@ structure Instr =
 
       val loadop =
          fn LDR => "ldr" | LDRB => "ldrb" | LDRH => "ldrh" | LDRSW => "ldrsw"
-          | LDAXR => "ldaxr" | LDAXRB => "ldaxrb" | LDAXRH => "ldaxrh"
+          | LDAR => "ldar" | LDAXR => "ldaxr" | LDAXRB => "ldaxrb" | LDAXRH => "ldaxrh"
 
       val storeop =
          fn STR => "str" | STRB => "strb" | STRH => "strh"

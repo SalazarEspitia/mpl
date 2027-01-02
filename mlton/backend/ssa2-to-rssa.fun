@@ -1979,14 +1979,20 @@ fun convert (program as S.Program.T {functions, globals, main, ...},
                                                 dst = (var, ty),
                                                 offset = offset}
 
-                                            val (ss'', {dst=finalDst, pinned, src=field}) =
+                                            val (ss'', {dst=finalDst, pinned = _, src=field}) =
                                               case List.splitLast ss' of
                                                 (ss'', Bind stuff) => (ss'', stuff)
                                               | _ => Error.bug "SsaToRssa.translateStatementsTransfer: Select with read barrier: no final Bind statement"
-                                            (* optimistically perform the read first *)
+                                            (* optimistically perform the read first, as an acquire load, so the
+                                             * suspect-bit test below can't be done first. A writer sets the bit
+                                             * (in the write barrier's call) before it stores the field, so a reader
+                                             * that sees the new field sees the bit and takes the read barrier.
+                                             * Keep that order on the writer's side. *)
                                             val optVar = Var.newNoname ()
                                             val optVarOp = Operand.Var {var = optVar, ty = ty}
-                                            val optRead = Bind {dst=(optVar, ty), pinned = pinned, src=field}
+                                            val optRead = PrimApp {args = Vector.new1 (Operand.Address field),
+                                                                   dst = SOME (optVar, ty),
+                                                                   prim = Prim.CPointer_loadObjptrAcquire}
                                             (* then check if the entanglement suspect bit is set,
                                              * if its not set, then proceed with the value in optVar without any readBarrier
                                              * However, if its set, then we need to call the readBarrier
