@@ -27,6 +27,14 @@ signature VIBE_ARM64_PRIM =
        * itself to "also").
        *)
       val app: t * Access.Items.app -> unit
+      (* The same, for a primitive with a side effect whose result is unused:
+       * nothing is stored.
+       *)
+      val effect:
+         t * {args: Access.Items.Analysis.Machine.Operand.t vector,
+              prim: Access.Items.Analysis.Machine.Type.t
+                    Access.Items.Analysis.Machine.Prim.t}
+         -> unit
       (* The same, for an application whose result is only branched on.  If
        * the primitive computes a condition (a comparison, an overflow
        * check), it is left in the flags, nothing is stored to dst, and the

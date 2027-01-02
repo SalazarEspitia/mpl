@@ -27,6 +27,7 @@ datatype t =
    App of app
  | Move of {dst: Operand.t, src: Operand.t}
  | Defined of Operand.t
+ | Effect of {args: Operand.t vector, prim: Type.t Prim.t}
 type item = t
 
 (* The statements of a block, with each adjacent pair of an operation and
@@ -36,9 +37,11 @@ fun items (ss: Statement.t list): item list =
    case ss of
       [] => []
     | Statement.Move z :: ss => Move z :: items ss
-    | Statement.PrimApp {dst = NONE, ...} :: ss =>
-         (* all primitives are pure *)
-         items ss
+    | Statement.PrimApp {args, dst = NONE, prim} :: ss =>
+         (* a compare-and-swap whose result is unused still stores *)
+         if Prim.maySideEffect prim
+            then Effect {args = args, prim = prim} :: items ss
+         else items ss
     | Statement.PrimApp {args, dst = SOME dst, prim} :: ss =>
          let
             datatype z = datatype Prim.t
@@ -119,6 +122,8 @@ fun ofBlock ({blockRegion, ifConvert, labelBlock, liveTemps, nearSuccessors,
                                     | SOME (z, _) => mentions (z, t))
                            orelse Vector.exists (args, fn z => mentions (z, t))
                       | Defined _ => false
+                      | Effect {args, ...} =>
+                           Vector.exists (args, fn z => mentions (z, t))
                       | Move {dst, src} =>
                            mentions (dst, t) orelse mentions (src, t)))
                andalso not (Transfer.foldOperands

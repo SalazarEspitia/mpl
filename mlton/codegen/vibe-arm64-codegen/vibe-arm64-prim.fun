@@ -42,10 +42,12 @@ type t = {access: Access.t,
  * If there is an "also", an overflow-checking primitive also stores the
  * result of the operation itself to that operand; the bool is true if the
  * check originally came before the operation.
+ *
+ * If not result, nothing is stored to dst, which only gives its type.
  *)
 fun primApp ({access, emit = e}: t,
              {args, dst, prim, also}: Items.app,
-             {flags = fusing: bool}): Cond.t option =
+             {flags = fusing: bool, result: bool}): Cond.t option =
    let
       val {callRuntime, dstReg, move, store, value, ...} = access
       val {emit, mov, movImm, ...} = e
@@ -54,7 +56,7 @@ fun primApp ({access, emit = e}: t,
          let
             datatype z = datatype Prim.t
             val dct = cty dst
-            val d = dstReg dst
+            val d = if result then dstReg dst else scratch (dct, 0)
             fun a k = Vector.sub (args, k)
             (* a register holding argument k *)
             fun v k = value (a k, scratch (cty (a k), k), 3)
@@ -65,7 +67,7 @@ fun primApp ({access, emit = e}: t,
                         then Opnd.Imm (WordX.toIntInf w)
                      else regOp (reg (v k, ct))
                 | _ => regOp (reg (v k, ct))
-            fun done () = store (dst, d)
+            fun done () = if result then store (dst, d) else ()
             fun un (opc, ct) =
                (emit (I.Un (opc, reg (d, dct), reg (v 0, ct))); done ())
             fun bin' (opc, ct, r0, immOk) =
@@ -629,7 +631,13 @@ fun primApp ({access, emit = e}: t,
       !fused
    end
 
-fun app (z, a) = ignore (primApp (z, a, {flags = false}))
-fun appFlags (z, a) = primApp (z, a, {flags = true})
+fun app (z, a) = ignore (primApp (z, a, {flags = false, result = true}))
+fun appFlags (z, a) = primApp (z, a, {flags = true, result = true})
+(* Only the compare-and-swaps get here; the last argument is the new value,
+ * which has the type of the result.
+ *)
+fun effect (z, {args, prim}) =
+   ignore (primApp (z, {args = args, dst = Vector.last args, prim = prim, also = NONE},
+                    {flags = false, result = false}))
 
 end

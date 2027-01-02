@@ -624,6 +624,7 @@ fun outputChunk (Chunk.T {blocks, chunkLabel, tempsMax},
          case it of
             App z => PrimApp.app (prim, z)
           | Defined _ => ()
+          | Effect z => PrimApp.effect (prim, z)
           | Move z => move z
       (* an item has been output: so have its definitions *)
       fun afterItem it =
@@ -631,6 +632,7 @@ fun outputChunk (Chunk.T {blocks, chunkLabel, tempsMax},
              App {dst, also, ...} =>
                 (defined dst; Option.app (also, fn (z, _) => defined z))
            | Defined z => defined z
+           | Effect _ => ()
            | Move {dst, ...} => defined dst)
       fun outputItems its =
          List.foreach (its, fn it => (outputItem it; afterItem it))
