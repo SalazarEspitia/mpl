@@ -39,6 +39,9 @@ typedef struct ES_clearSet {
   HM_chunk *chunkArray; // array of chunks that need to be processed
   size_t lenChunkArray; // len(chunkArray)
   uint32_t depth;
+  /* the taking thread's minLocalCollectionDepth before the take (see
+   * GC_HH_takeClearSetAtDepth) */
+  uint32_t oldMinLocalCollectionDepth;
   size_t numSuspects;
   struct timespec startTime;
 } * ES_clearSet;

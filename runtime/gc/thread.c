@@ -191,7 +191,18 @@ GC_HH_takeClearSetAtDepth(GC_state s, pointer threadp, uint32_t targetDepth) {
   GC_thread thread = threadObjptrToStruct(s, pointerToObjptr(threadp, NULL));
   assert(thread != NULL);
   assert(thread->hierarchicalHeap != NULL);
-  return (pointer)ES_takeClearSet(s, HM_HH_getHeapAtDepth(s, thread, targetDepth));
+  /* No local collection of targetDepth until the clear set is deleted: with
+   * the set out of the heap, a collection there would move or free suspects
+   * without seeing their entries, and the clear would write into freed or
+   * moved memory. The thread that takes the set is the one that deletes it
+   * (maybeParClearSuspectsAtDepth), and GC_HH_deleteClearSet restores the
+   * minimum depth. */
+  assert(thread == getThreadCurrent(s));
+  uint32_t oldMinDepth = thread->minLocalCollectionDepth;
+  thread->minLocalCollectionDepth = max(oldMinDepth, targetDepth + 1);
+  ES_clearSet cs = ES_takeClearSet(s, HM_HH_getHeapAtDepth(s, thread, targetDepth));
+  cs->oldMinLocalCollectionDepth = oldMinDepth;
+  return (pointer)cs;
 }
 
 Word64 GC_HH_numChunksInClearSet(GC_state s, pointer clearSet) {
@@ -213,7 +224,12 @@ void GC_HH_commitFinishedClearSetGrain(GC_state s, pointer threadp, pointer finC
 }
 
 void GC_HH_deleteClearSet(GC_state s, pointer clearSet) {
+  uint32_t oldMinDepth = ((ES_clearSet)clearSet)->oldMinLocalCollectionDepth;
+  /* the thread that took the set, with its minimum depth still raised */
+  assert(getThreadCurrent(s)->minLocalCollectionDepth ==
+         max(oldMinDepth, ((ES_clearSet)clearSet)->depth + 1));
   ES_deleteClearSet(s, (ES_clearSet)clearSet);
+  getThreadCurrent(s)->minLocalCollectionDepth = oldMinDepth;
 }
 
 void GC_HH_moveNewThreadToDepth(GC_state s, pointer threadp, uint64_t tidParent, uint32_t depth) {
