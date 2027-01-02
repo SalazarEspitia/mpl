@@ -36,7 +36,7 @@ static inline bool mark_suspect(objptr op)
 static inline bool is_suspect(objptr op)
 {
   pointer p = objptrToPointer(op, NULL);
-  GC_header h = getHeader(p);
+  GC_header h = getHeaderRelaxed(p);
   /* have to check first that the header is valid
    * (otherwise, there could be a forward pointer in this spot)
    */
@@ -53,7 +53,7 @@ void clear_suspect(
   pointer p = objptrToPointer(op, NULL);
   ES_clearArgs eargs = (ES_clearArgs) rawArgs;
 
-  GC_header header = getHeader(p);
+  GC_header header = getHeaderRelaxed(p);
   uint32_t unpinDepth = (header & UNPIN_DEPTH_MASK) >> UNPIN_DEPTH_SHIFT;
 
   if (pinType(header) == PIN_ANY && unpinDepth < eargs->heapDepth) {
@@ -275,7 +275,7 @@ void clear_suspect_par_safe(
 {
   pointer p = objptrToPointer(op, NULL);
   while (TRUE) {
-    GC_header header = getHeader(p);
+    GC_header header = getHeaderRelaxed(p);
     uint32_t unpinDepth = (header & UNPIN_DEPTH_MASK) >> UNPIN_DEPTH_SHIFT;
 
     // Note: lenOutput == depth of heap whose suspects we are clearing

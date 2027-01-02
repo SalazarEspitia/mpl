@@ -46,6 +46,15 @@ static inline pointer foreachObjptrInObject (GC_state s, pointer p,
                                              GC_foreachObjptrClosure f,
                                              bool skipWeaks);
 
+/* foreachObjptrInImmutableObjectAcquire (s, p, f)
+ *
+ * foreachObjptrInObject for the read barrier's traversal of an immutable
+ * object: loads each field with an acquire load (foreach.c).
+ */
+static inline void callIfIsObjptrAcquire (GC_state s, GC_foreachObjptrClosure f, objptr *opp);
+static inline void foreachObjptrInImmutableObjectAcquire (GC_state s, pointer p,
+                                                          GC_foreachObjptrClosure f);
+
 /* Similar to foreachObjptrInObject, except it only traces a slice of
  * a sequence object, in the index range {i: startIdx <= i < stopIdx}.
  * It will crash if called on a non-sequence object or if the indices are
