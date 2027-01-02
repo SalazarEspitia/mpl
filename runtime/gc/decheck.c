@@ -13,25 +13,18 @@
 #define SYNCH_DEPTHS_BASE ((void *) 0x100000000000)
 #define SYNCH_DEPTHS_LEN (sizeof(uint32_t) * (MAX_PATHS))
 
-#ifdef DETECT_ENTANGLEMENT
 #if ASSERT
 static uint32_t *synch_depths = SYNCH_DEPTHS_BASE;
 #endif
-#endif
 
 
-Bool GC_HH_decheckMaxDepth(ARG_USED_FOR_DETECT_ENTANGLEMENT objptr resultRef) {
-#ifdef DETECT_ENTANGLEMENT
+Bool GC_HH_decheckMaxDepth(objptr resultRef) {
   uint32_t *r = (uint32_t*)objptrToPointer(resultRef, NULL);
   *r = MAX_FORK_DEPTH;
   return TRUE;
-#else
-  return FALSE;
-#endif
 }
 
 
-#ifdef DETECT_ENTANGLEMENT
 void decheckInit(GC_state s) {
 #if ASSERT
   /* Anonymous mappings are zero-filled, so the table needs no memset.
@@ -54,12 +47,6 @@ void decheckInit(GC_state s) {
   //   (void*)thread,
   //   thread->decheckState.bits);
 }
-#else
-inline void decheckInit(GC_state s) {
-  (void)s;
-  return;
-}
-#endif
 
 static inline unsigned int tree_depth(decheck_tid_t tid) {
   return tid.internal.depth & 0x1f;
@@ -75,7 +62,6 @@ static inline uint32_t norm_path(decheck_tid_t tid) {
 }
 
 
-#ifdef DETECT_ENTANGLEMENT
 static inline void decheckSetSyncDepth(GC_thread thread, uint32_t pathLen, uint32_t syncDepth) {
   if (pathLen >= DECHECK_DEPTHS_LEN) {
     DIE("attempted to set syncDepths[%"PRIu32"] := %"PRIu32, pathLen, syncDepth);
@@ -88,10 +74,8 @@ static inline uint32_t decheckGetSyncDepth(GC_thread thread, uint32_t pathLen) {
   }
   return thread->decheckSyncDepths[pathLen];
 }
-#endif
 
 
-#ifdef DETECT_ENTANGLEMENT
 /* SAM_NOTE: TODO: implement this in SML and avoid needing to allocate
  * refs just to pass values by destination-passing through the FFI.
  */
@@ -123,17 +107,8 @@ void GC_HH_decheckFork(GC_state s, uint64_t *left, uint64_t *right) {
   synch_depths[norm_path(t2)] = dag_depth(t2);
 #endif
 }
-#else
-void GC_HH_decheckFork(GC_state s, uint64_t *left, uint64_t *right) {
-  (void)s;
-  (void)left;
-  (void)right;
-  return;
-}
-#endif
 
 
-#ifdef DETECT_ENTANGLEMENT
 
 void setStateIfBogus(HM_chunk chunk, decheck_tid_t tid) {
   if ((chunk->decheckState).bits == DECHECK_BOGUS_BITS)
@@ -156,29 +131,14 @@ void GC_HH_decheckSetTid(GC_state s, uint64_t bits) {
 
   assert(decheckGetSyncDepth(thread, tree_depth(tid)) == synch_depths[norm_path(tid)]);
 }
-#else
-void GC_HH_decheckSetTid(GC_state s, uint64_t bits) {
-  (void)s;
-  (void)bits;
-}
-#endif
 
 
-#ifdef DETECT_ENTANGLEMENT
 uint64_t GC_HH_decheckGetTid(GC_state s, objptr threadp) {
   GC_thread thread = threadObjptrToStruct(s, threadp);
   return thread->decheckState.bits;
 }
-#else
-uint64_t GC_HH_decheckGetTid(GC_state s, objptr threadp) {
-  (void)s;
-  (void)threadp;
-  return DECHECK_BOGUS_BITS;
-}
-#endif
 
 
-#ifdef DETECT_ENTANGLEMENT
 void GC_HH_decheckJoin(GC_state s, uint64_t left, uint64_t right) {
   decheck_tid_t t1;
   t1.bits = left;
@@ -207,14 +167,6 @@ void GC_HH_decheckJoin(GC_state s, uint64_t left, uint64_t right) {
 
   assert(decheckGetSyncDepth(thread, tree_depth(tid)) == synch_depths[norm_path(tid)]);
 }
-#else
-void GC_HH_decheckJoin(GC_state s, uint64_t left, uint64_t right) {
-  (void)s;
-  (void)left;
-  (void)right;
-  return;
-}
-#endif
 
 
 #if ASSERT
@@ -291,7 +243,6 @@ int lcaHeapDepth(decheck_tid_t t1, decheck_tid_t t2)
 }
 
 
-#ifdef DETECT_ENTANGLEMENT
 bool decheckIsOrdered(GC_thread thread, decheck_tid_t t1)
 {
   uint32_t p1 = norm_path(t1);
@@ -316,15 +267,7 @@ bool decheckIsOrdered(GC_thread thread, decheck_tid_t t1)
   assert(decheckGetSyncDepth(thread, llen) == synch_depths[lca_path]);
   return p1 == lca_path || dag_depth(t1) <= decheckGetSyncDepth(thread, llen);
 }
-#else
-bool decheckIsOrdered(GC_thread thread, decheck_tid_t t1) {
-  (void)thread;
-  (void)t1;
-  return TRUE;
-}
-#endif
 
-#ifdef DETECT_ENTANGLEMENT
 
 /* An explicit stack for make_entangled and (debug) traverseAndCheck:
  * recursion overflows a worker's C stack on a long immutable structure.
@@ -689,6 +632,17 @@ objptr manage_entangled(
   }
 
   uint32_t unpinDepth = lcaHeapDepth(reader, allocator);
+  /* The allocator label may be stale: it can extend below the object's
+   * current heap (e.g., a joined task's path reused by a later task).
+   * Capping by the object's heap depth gives the LCA with the heap's real
+   * owner. Depth zero is the global heap. */
+  uint32_t sourceDepth = HM_getObjptrDepth(ptr);
+  if (sourceDepth > 0)
+    unpinDepth = min(unpinDepth, sourceDepth);
+  /* With the cap above, this should hold unless the labels are broken. */
+  assert(sourceDepth == 0 || unpinDepth <= getThreadCurrent(s)->currentDepth);
+  unpinDepth = min(unpinDepth, getThreadCurrent(s)->currentDepth);
+
   GC_header header = getHeader(objptrToPointer (ptr, NULL));
 
 
@@ -770,16 +724,7 @@ objptr manage_entangled(
   // return new_ptr;
 }
 
-#else
-objptr manage_entangled(GC_state s, objptr ptr, decheck_tid_t reader) {
-  (void)s;
-  (void)ptr;
-  (void)reader;
-  return ptr;
-}
-#endif
 
-#ifdef DETECT_ENTANGLEMENT
 
 bool decheck(GC_state s, objptr ptr) {
   if (!s->controls->manageEntanglement) {
@@ -806,17 +751,8 @@ bool decheck(GC_state s, objptr ptr) {
 
   return false;
 }
-#else
-bool decheck(GC_state s, objptr ptr)
-{
-  (void)s;
-  (void)ptr;
-  return true;
-}
-#endif
 
 
-#ifdef DETECT_ENTANGLEMENT
 void GC_HH_copySyncDepthsFromThread(GC_state s, objptr fromThreadp, objptr toThreadp, uint32_t stealDepth) {
   if (stealDepth > DECHECK_DEPTHS_LEN) {
     DIE("attempted to copy sync depths up to %"PRIu32, stealDepth);
@@ -843,13 +779,4 @@ void GC_HH_copySyncDepthsFromThread(GC_state s, objptr fromThreadp, objptr toThr
   memcpy(to, from, DECHECK_DEPTHS_LEN * sizeof(uint32_t));
 }
 
-#else
-void GC_HH_copySyncDepthsFromThread(GC_state s, objptr fromThreadp, objptr toThreadp, uint32_t stealDepth) {
-  (void)s;
-  (void)fromThreadp;
-  (void)toThreadp;
-  (void)stealDepth;
-  return;
-}
-#endif
 

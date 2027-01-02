@@ -232,6 +232,7 @@ HM_HierarchicalHeap HM_HH_zip(
     {
       // This has to happen before linkInto (which frees hh2)
       HM_HierarchicalHeap hh2anc = hh2->nextAncestor;
+      assert(HM_HH_getConcurrentPack(hh2)->ccstate == CC_UNREG);
       CC_freeStack(s, HM_HH_getConcurrentPack(hh2));
       linkCCChains(s, hh1, hh2);
       linkInto(s, hh1, hh2);
@@ -325,6 +326,7 @@ void HM_HH_merge(
   assert(childThread->currentDepth >= 1);
 
   // free stack of joining heap
+  assert(HM_HH_getConcurrentPack(childHH)->ccstate == CC_UNREG);
   CC_freeStack(s, HM_HH_getConcurrentPack(childHH));
 
   /* Merge levels. */
@@ -400,6 +402,7 @@ void HM_HH_promoteChunks(
     if (NULL == hh->subHeapForCC) {
       assert(NULL == hh->subHeapCompletedCC);
       /* don't need the snapshot for this heap now. */
+      assert(HM_HH_getConcurrentPack(hh)->ccstate == CC_UNREG);
       CC_freeStack(s, HM_HH_getConcurrentPack(hh));
       linkCCChains(s, parent, hh);
       linkInto(s, parent, hh);
@@ -427,11 +430,7 @@ void HM_HH_promoteChunks(
           DIE("Ran out of space for new chunk");
         }
         chunk->levelHead = HM_HH_getUFNode(hh);
-#ifdef DETECT_ENTANGLEMENT
         chunk->decheckState = thread->decheckState;
-#else
-        chunk->decheckState = DECHECK_BOGUS_TID;
-#endif
         thread->currentChunk = chunk;
         if (thread == getThreadCurrent(s)) {
           s->frontier = HM_HH_getFrontier(thread);
@@ -643,11 +642,7 @@ bool HM_HH_extend(GC_state s, GC_thread thread, size_t bytesRequested)
     return FALSE;
   }
 
-#ifdef DETECT_ENTANGLEMENT
   chunk->decheckState = thread->decheckState;
-#else
-  chunk->decheckState = DECHECK_BOGUS_TID;
-#endif
 
   chunk->levelHead = HM_HH_getUFNode(hh);
   // hh->chunkList <--> og
@@ -749,11 +744,7 @@ void splitHeapForCC(GC_state s, GC_thread thread) {
     
   chunk->levelHead = HM_HH_getUFNode(newHH);
 
-#ifdef DETECT_ENTANGLEMENT
   chunk->decheckState = thread->decheckState;
-#else
-  chunk->decheckState = DECHECK_BOGUS_TID;
-#endif
 
   thread->currentChunk = chunk;
   newHH->subHeapForCC = hh;
@@ -784,7 +775,11 @@ void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
     assert(HM_HH_getDepth(hh) == HM_HH_getDepth(subhh));
     assert(NULL != subhh->subHeapCompletedCC);
 
-    if (HM_HH_getConcurrentPack(subhh)->ccstate != CC_DONE) {
+    /* Acquire, to pair with the CC's store of CC_DONE (CC_collectAtRoot):
+     * the merge below reads this heap's chunk list, remembered set and
+     * counts, which the CC wrote before that store. */
+    if (__atomic_load_n(&(HM_HH_getConcurrentPack(subhh)->ccstate), __ATOMIC_ACQUIRE)
+        != CC_DONE) {
       // This CC still in progress. Skip.
       cursor = &(subhh->subHeapForCC);
       subhh = *cursor;
@@ -837,7 +832,6 @@ void mergeCompletedCCs(GC_state s, HM_HierarchicalHeap hh) {
             HM_HH_getConcurrentPack(completed)->bytesSurvivedLastCollection);
       */
 
-      CC_freeStack(s, HM_HH_getConcurrentPack(completed));
       linkInto(s, hh, completed);
       HM_appendChunkList(HM_HH_getChunkList(hh), HM_HH_getChunkList(completed));
       HM_appendRemSet(HM_HH_getRemSet(hh), HM_HH_getRemSet(completed));
@@ -964,14 +958,19 @@ void HM_HH_maybeRequestCC(GC_state s) {
   GC_thread thread = getThreadCurrent(s);
   HM_HierarchicalHeap hh = thread->hierarchicalHeap;
 
-  /* Notice that earlier CCs of the leaf heap have finished, at any depth.
+  /* Notice that earlier CCs of the leaf heap have finished.
    * Local collections stay away from a thread whose leaf has CCs outstanding
    * (see minDepthWithoutCC), finished or not, and otherwise the next merge is
    * at the thread's next par or join: without this, a long stretch of
    * sequential allocation after a par that registered a CC (at a depth where
    * the clock below is off, because local collections are supposed to handle
-   * it) is not collected at all. */
-  if (NULL != hh->subHeapForCC) {
+   * it) is not collected at all.
+   *
+   * Only at the thread's current depth: after a spawn the thread is deeper
+   * than its leaf, and a stolen child's write barrier may be pushing into a
+   * root list of the leaf's CC subheaps, which mergeCompletedCCs frees. Local
+   * collections can't reach the leaf's depth then anyway. */
+  if (NULL != hh->subHeapForCC && HM_HH_getDepth(hh) == thread->currentDepth) {
     mergeCompletedCCs(s, hh);
     assert(thread->hierarchicalHeap == hh);
   }
@@ -1042,11 +1041,7 @@ objptr copyStackOfThread(GC_state s, GC_thread thread) {
   newChunk->mightContainMultipleObjects = FALSE;
   newChunk->levelHead = HM_HH_getUFNode(hh);
 
-#ifdef DETECT_ENTANGLEMENT
   newChunk->decheckState = getThreadCurrent(s)->decheckState;
-#else
-  newChunk->decheckState = DECHECK_BOGUS_TID;
-#endif
 
   pointer frontier = HM_getChunkFrontier(newChunk);
   assert(frontier == HM_getChunkStart(newChunk));
@@ -1243,6 +1238,7 @@ Bool HM_HH_registerCont(
 
   CC_clearStack(s, HM_HH_getConcurrentPack(hh));
   assert(HM_HH_getConcurrentPack(hh)->ccstate == CC_UNREG);
+  HM_HH_getConcurrentPack(hh)->depthAtRegistration = HM_HH_getDepth(hh);
   __atomic_store_n(&(HM_HH_getConcurrentPack(hh)->ccstate), CC_REG, __ATOMIC_SEQ_CST);
   // HM_HH_getConcurrentPack(hh)->ccstate = CC_REG;
 

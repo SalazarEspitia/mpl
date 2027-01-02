@@ -20,14 +20,6 @@
 #define LOCAL_USED_FOR_ASSERT  __attribute__ ((unused))
 #endif
 
-#ifdef DETECT_ENTANGLEMENT
-#define ARG_USED_FOR_DETECT_ENTANGLEMENT
-#define LOCAL_USED_FOR_DETECT_ENTANGLEMENT
-#else
-#define ARG_USED_FOR_DETECT_ENTANGLEMENT  __attribute__ ((unused))
-#define LOCAL_USED_FOR_DETECT_ENTANGLEMENT  __attribute__ ((unused))
-#endif
-
 #ifdef ENABLE_TRACING
 #define ARG_USED_FOR_TRACING
 #define LOCAL_USED_FOR_TRACING
@@ -94,6 +86,7 @@ extern C_Pthread_Key_t gcstate_key;
 #include "gc/parallel.c"
 #include "gc/pin.c"
 #include "gc/pointer.c"
+#include "gc/post-order-work-list.c"
 #include "gc/profiling.c"
 #include "gc/concurrent-list.c"
 #include "gc/remembered-set.c"
