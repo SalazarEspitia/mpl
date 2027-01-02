@@ -403,13 +403,23 @@ static void ME_finish(
   assert (!mutable || ES_contains(NULL, new_ptr));
 }
 
+/* Whether an object of this type has no objptr fields. */
+static bool ME_hasNoObjptrs(GC_state s, GC_header header)
+{
+  GC_objectTypeTag tag;
+  uint16_t numObjptrs;
+  splitHeader(s, header, &tag, NULL, NULL, &numObjptrs);
+  return STACK_TAG != tag && 0 == numObjptrs;
+}
+
 /* Pins an entangled object and what it reaches, stopping at mutable objects
  * and at objects already PIN_ANY at the required unpin depth or less. An
  * immutable object is pinned only after what it reaches: a reader that finds
  * it pinned looks no further.
  *
  * The work list is made for the first object that has to be walked, so that
- * the other calls don't allocate a chunk.
+ * the other calls don't allocate a chunk. An object with no objptr fields
+ * doesn't have to be.
  */
 static void make_entangled(
   GC_state s,
@@ -430,7 +440,7 @@ static void make_entangled(
     bool needsPin =
       pinType(header) != PIN_ANY || unpinDepthOfH(header) > v.unpinDepth;
 
-    if (needsPin && !mutable) {
+    if (needsPin && !mutable && !ME_hasNoObjptrs(s, header)) {
       /* The unpin depth of what's reachable may be smaller. */
       v.childDepth = pinType(header) == PIN_NONE
         ? v.unpinDepth
