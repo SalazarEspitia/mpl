@@ -114,6 +114,10 @@ void* PO_workList_push(
   uint16_t bytesNonObjptrs, numObjptrs;
   splitHeader(s, header, &tag, NULL, &bytesNonObjptrs, &numObjptrs);
 
+  /* Laid out as a normal object (see weak.h). */
+  if (WEAK_TAG == tag)
+    tag = NORMAL_TAG;
+
   struct PO_workList_elem elem;
   elem.op = op;
   elem.tag = (uint8_t)tag;

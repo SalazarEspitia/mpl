@@ -270,40 +270,60 @@ bool decheckIsOrdered(GC_thread thread, decheck_tid_t t1)
 
 
 #if ASSERT
+/* Not recursive, as a long structure would overflow the C stack. The work
+ * list's metadata is the object's unpin depth. */
 void traverseAndCheck(
   GC_state s,
   __attribute__((unused)) objptr *opp,
   objptr op,
   void *rawArgs)
 {
-
-  GC_header header = getHeader(objptrToPointer(op, NULL));
-  pointer p = objptrToPointer (op, NULL);
-  assert (pinType(header) == PIN_ANY);
-  assert (!isFwdHeader(header));
-
   uint32_t requiredUnpinDepth = *(uint32_t*)rawArgs;
-  uint32_t actualUnpinDepth = unpinDepthOfH(header);
-  uint32_t currentDepth = HM_getObjptrDepth(op);
+  struct PO_workList worklist;
+  bool started = false;
 
-  assert (actualUnpinDepth <= requiredUnpinDepth);
+  while (true) {
+    GC_header header = getHeader(objptrToPointer(op, NULL));
+    assert (pinType(header) == PIN_ANY);
+    assert (!isFwdHeader(header));
 
-  if (currentDepth <= requiredUnpinDepth) {
-    /* This object is an ancestor of the current thread, so the object is
-     * disentangled from the current thread's perspective. No futher checks
-     * are required. (If this object is mutable and has a down-pointer, it might
-     * be a suspect, but I don't need it to be a suspect for entanglement.)
-     */
-    return;
-  }
-  else if (isMutableH(s, header)) {
-    assert (ES_contains(NULL, op));
-  }
-  else {
-    uint32_t requiredUnpinDepthForReachable = actualUnpinDepth;
-    struct GC_foreachObjptrClosure echeckClosure =
-        {.fun = traverseAndCheck, .env = &requiredUnpinDepthForReachable};
-    foreachObjptrInObject(s, p, &trueObjptrPredicateClosure, &echeckClosure, FALSE);
+    uint32_t actualUnpinDepth = unpinDepthOfH(header);
+    uint32_t currentDepth = HM_getObjptrDepth(op);
+
+    assert (actualUnpinDepth <= requiredUnpinDepth);
+
+    if (currentDepth <= requiredUnpinDepth) {
+      /* This object is an ancestor of the current thread, so the object is
+       * disentangled from the current thread's perspective. No further checks
+       * are required. (If this object is mutable and has a down-pointer, it might
+       * be a suspect, but I don't need it to be a suspect for entanglement.)
+       */
+    }
+    else if (isMutableH(s, header)) {
+      assert (ES_contains(NULL, op));
+    }
+    else {
+      if (!started) {
+        PO_workList_init(s, &worklist, sizeof(uint32_t));
+        started = true;
+      }
+      *(uint32_t*)PO_workList_push(s, &worklist, op) = actualUnpinDepth;
+    }
+
+    if (!started)
+      return;
+
+    struct PO_workList_popResult r;
+    do {
+      PO_workList_pop(s, &worklist, &r);
+      if (PO_WORKLIST_EMPTY == r.kind) {
+        PO_workList_free(s, &worklist);
+        return;
+      }
+      if (PO_WORKLIST_FIELD == r.kind)
+        op = *(r.field);
+    } while (PO_WORKLIST_FIELD != r.kind || !isObjptr(op));
+    requiredUnpinDepth = *(uint32_t*)r.meta;
   }
 }
 #else
@@ -324,48 +344,29 @@ static inline objptr getRacyFwdPtr(pointer p) {
   return pointerToObjptr(p, NULL);
 }
 
-void make_entangled(
+/* The metadata on make_entangled's work list. */
+struct ME_visit {
+  objptr *opp;          /* where the pointer to the object is */
+  uint32_t unpinDepth;
+  uint32_t childDepth;  /* the unpin depth for what the object reaches */
+  bool addToRemSet;
+};
+
+/* Call once what the object reaches is pinned. */
+static void ME_finish(
   GC_state s,
-  objptr *opp,
+  struct ME_visit *v,
   objptr ptr,
-  void *rawArgs)
+  bool needsPin,
+  bool mutable)
 {
-
-  struct ManageEntangledArgs* mea = (struct ManageEntangledArgs*) rawArgs;
-
-  HM_chunk chunk = HM_getChunkOf(objptrToPointer(ptr, NULL));
-  // if (!decheckIsOrdered(mea->root, allocator)) {
-  //   // while managing entanglement, we stay ordered wrt the root of the entanglement
-  //   return;
-  // }
-
-  pointer p_ptr = objptrToPointer(ptr, NULL);
-  GC_header header = getRacyHeader(p_ptr);
-  assert(!isFwdHeader(header));
-  bool mutable = isMutableH(s, header);
-  bool headerChange = false, pinChange = false;
-  // unpin depth according to the caller
-  uint32_t unpinDepth = mea->unpinDepth;
-
   objptr new_ptr;
-  if (pinType(header) != PIN_ANY || unpinDepthOfH(header) > unpinDepth)
-  {
-    bool addToRemSet = mea->firstCall;
-    if (mutable) {
-      new_ptr = pinObjectInfo(s, ptr, unpinDepth, PIN_ANY, &headerChange, &pinChange);
-    }
-    else
-    {
-      mea->firstCall = false;
-      struct GC_foreachObjptrClosure emanageClosure =
-          {.fun = make_entangled, .env = rawArgs};
-      // the unpinDepth of reachable maybe smaller.
-      mea->unpinDepth = pinType(header) == PIN_NONE ? unpinDepth : min(unpinDepth, unpinDepthOfH(header));
-      foreachObjptrInObject(s, p_ptr, &trueObjptrPredicateClosure, &emanageClosure, FALSE);
-      new_ptr = pinObjectInfo(s, ptr, unpinDepth, PIN_ANY, &headerChange, &pinChange);
-      assert(pinType(getHeader(objptrToPointer(new_ptr, NULL))) == PIN_ANY);
-    }
-    if (pinChange && addToRemSet)
+  if (needsPin) {
+    bool headerChange = false, pinChange = false;
+    HM_chunk chunk = HM_getChunkOf(objptrToPointer(ptr, NULL));
+    new_ptr = pinObjectInfo(s, ptr, v->unpinDepth, PIN_ANY, &headerChange, &pinChange);
+    assert(pinType(getHeader(objptrToPointer(new_ptr, NULL))) == PIN_ANY);
+    if (pinChange && v->addToRemSet)
     {
       struct HM_remembered remElem_ = {.object = new_ptr, .from = BOGUS_OBJPTR};
       HM_HH_rememberAtLevel(s, HM_getLevelHead(chunk), &(remElem_), true);
@@ -373,10 +374,8 @@ void make_entangled(
     }
   }
   else {
-    new_ptr = getRacyFwdPtr(p_ptr);
+    new_ptr = getRacyFwdPtr(objptrToPointer(ptr, NULL));
   }
-
-  mea->unpinDepth = unpinDepth;
 
   assert(!hasFwdPtr(objptrToPointer(new_ptr, NULL)));
   assert(isPinned(new_ptr));
@@ -385,19 +384,89 @@ void make_entangled(
     // Help LGC move along--because this reader might traverse this pointer
     // and it shouldn't see the forwarded one
     assert(hasFwdPtr(objptrToPointer(ptr, NULL)));
-    *opp = new_ptr;
+    *(v->opp) = new_ptr;
   }
 
   if (mutable && !ES_contains(NULL, new_ptr)) {
-    HM_HierarchicalHeap lcaHeap = HM_HH_getHeapAtDepth(s, getThreadCurrent(s), unpinDepth);
+    HM_HierarchicalHeap lcaHeap =
+      HM_HH_getHeapAtDepth(s, getThreadCurrent(s), v->unpinDepth);
     ES_add(s, HM_HH_getSuspects(lcaHeap), new_ptr);
     assert(ES_contains(NULL, new_ptr));
   }
 
-  uint32_t requiredUnpinDepth = mea->unpinDepth;
+  uint32_t requiredUnpinDepth = v->unpinDepth;
   traverseAndCheck(s, &new_ptr, new_ptr, &requiredUnpinDepth);
 
   assert (!mutable || ES_contains(NULL, new_ptr));
+}
+
+static bool ME_hasNoObjptrs(GC_state s, GC_header header)
+{
+  GC_objectTypeTag tag;
+  uint16_t numObjptrs;
+  splitHeader(s, header, &tag, NULL, NULL, &numObjptrs);
+  return STACK_TAG != tag && 0 == numObjptrs;
+}
+
+/* Pins what an immutable object reaches before the object itself: a reader
+ * that finds it pinned looks no further. Not recursive, as a long structure
+ * would overflow the C stack. The work list is made on the first push, so a
+ * call that stops at the root allocates no chunk. */
+static void make_entangled(
+  GC_state s,
+  objptr *rootp,
+  struct ManageEntangledArgs *mea)
+{
+  struct PO_workList worklist;
+  bool started = false;
+  objptr ptr = *rootp;
+  struct ME_visit v =
+    {.opp = rootp, .unpinDepth = mea->unpinDepth,
+     .childDepth = mea->unpinDepth, .addToRemSet = mea->firstCall};
+
+  while (true) {
+    GC_header header = getRacyHeader(objptrToPointer(ptr, NULL));
+    assert(!isFwdHeader(header));
+    bool mutable = isMutableH(s, header);
+    bool needsPin =
+      pinType(header) != PIN_ANY || unpinDepthOfH(header) > v.unpinDepth;
+
+    if (needsPin && !mutable && !ME_hasNoObjptrs(s, header)) {
+      /* The unpin depth of what's reachable may be smaller. */
+      v.childDepth = pinType(header) == PIN_NONE
+        ? v.unpinDepth
+        : min(v.unpinDepth, unpinDepthOfH(header));
+      if (!started) {
+        PO_workList_init(s, &worklist, sizeof(struct ME_visit));
+        started = true;
+      }
+      *(struct ME_visit *)PO_workList_push(s, &worklist, ptr) = v;
+    }
+    else {
+      ME_finish(s, &v, ptr, needsPin, mutable);
+    }
+
+    if (!started)
+      return;
+
+    struct PO_workList_popResult r;
+    do {
+      PO_workList_pop(s, &worklist, &r);
+      if (PO_WORKLIST_EMPTY == r.kind) {
+        PO_workList_free(s, &worklist);
+        return;
+      }
+      if (PO_WORKLIST_FINISH == r.kind)
+        ME_finish(s, (struct ME_visit *)r.meta, r.op, true, false);
+      else
+        ptr = *(r.field);
+    } while (PO_WORKLIST_FIELD != r.kind || !isObjptr(ptr));
+
+    v.opp = r.field;
+    v.unpinDepth = ((struct ME_visit *)r.meta)->childDepth;
+    v.childDepth = v.unpinDepth;
+    v.addToRemSet = false;
+  }
 }
 
 
@@ -459,7 +528,7 @@ objptr manage_entangled(
       .firstCall = !(current_pt == PIN_DOWN && current_ud == 1)
     };
     Trace0(EVENT_MANAGE_ENTANGLED_ENTER);
-    make_entangled(s, &ptr, ptr, (void*) &mea);
+    make_entangled(s, &ptr, &mea);
     Trace0(EVENT_MANAGE_ENTANGLED_LEAVE);
 
     uint32_t requiredUnpinDepth = newUnpinDepth;
