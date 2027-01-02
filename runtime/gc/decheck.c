@@ -269,193 +269,27 @@ bool decheckIsOrdered(GC_thread thread, decheck_tid_t t1)
 }
 
 
-/* An explicit stack for make_entangled and (debug) traverseAndCheck:
- * recursion overflows a worker's C stack on a long immutable structure.
- *
- * A frame is an object to visit, or one being expanded, its fields visited
- * one at a time in foreachObjptrInObject's order.
- */
-struct ME_frame {
-  objptr *opp;          /* where the pointer to the object is */
-  objptr ptr;           /* the object, as first read */
-  pointer cur;          /* expanded: next field or top of the stack frame */
-  pointer end;          /* expanded: past the last field or bottom of stack */
-  uint32_t unpinDepth;  /* the unpin depth the object must have */
-  uint32_t childDepth;  /* expanded: the unpin depth its fields must have */
-  union {
-    struct {
-      uint16_t bytesNonObjptrs;
-      uint16_t numObjptrs;
-    } object;           /* expanded: layout of the object or sequence element */
-    GC_frameIndex frameIndex; /* expanded: layout of the current stack frame */
-  } layout;
-  uint16_t fieldIndex;  /* expanded: next objptr in this element or frame */
-  bool expanded;        /* immutable: its fields are being visited */
-  bool addToRemSet;     /* the root, and only if mea->firstCall */
-};
-
-#define ME_INLINE_FRAMES 64
-
-struct ME_stack {
-  struct ME_frame *frames;
-  size_t size;
-  size_t capacity;
-  struct ME_frame inlineFrames[ME_INLINE_FRAMES];
-};
-
-static void ME_init(struct ME_stack *st) {
-  st->frames = st->inlineFrames;
-  st->size = 0;
-  st->capacity = ME_INLINE_FRAMES;
-}
-
-static void ME_free(struct ME_stack *st) {
-  if (st->frames != st->inlineFrames)
-    free(st->frames);
-}
-
-static void ME_push(struct ME_stack *st, struct ME_frame f) {
-  if (st->size == st->capacity) {
-    size_t newCapacity = 2 * st->capacity;
-    struct ME_frame *newFrames =
-      (struct ME_frame *) malloc_safe(newCapacity * sizeof(struct ME_frame));
-    memcpy(newFrames, st->frames, st->size * sizeof(struct ME_frame));
-    if (st->frames != st->inlineFrames)
-      free(st->frames);
-    st->frames = newFrames;
-    st->capacity = newCapacity;
-  }
-  st->frames[st->size++] = f;
-}
-
-static void ME_pushVisit(
-  struct ME_stack *st,
-  objptr *opp,
-  objptr op,
-  uint32_t unpinDepth)
-{
-  struct ME_frame f =
-    {.opp = opp, .ptr = op, .cur = NULL, .end = NULL,
-     .unpinDepth = unpinDepth, .childDepth = 0,
-     .layout = {.object = {.bytesNonObjptrs = 0, .numObjptrs = 0}},
-     .fieldIndex = 0, .expanded = false, .addToRemSet = false};
-  ME_push(st, f);
-}
-
-/* A stack isn't expected: only its thread reaches it, and the traversal
- * stops at a thread (it has identity). */
-static void ME_pushExpanded(
-  GC_state s,
-  struct ME_stack *st,
-  struct ME_frame f,
-  pointer p,
-  uint32_t childDepth)
-{
-  GC_objectTypeTag tag;
-  uint16_t bytesNonObjptrs, numObjptrs;
-  splitHeader(s, getRacyHeader(p), &tag, NULL, &bytesNonObjptrs, &numObjptrs);
-
-  f.expanded = true;
-  f.childDepth = childDepth;
-  f.layout.object.bytesNonObjptrs = bytesNonObjptrs;
-  f.layout.object.numObjptrs = numObjptrs;
-  f.fieldIndex = 0;
-  f.cur = p;
-  f.end = p;
-  if (NORMAL_TAG == tag || (WEAK_TAG == tag && 1 == numObjptrs)) {
-    f.cur += bytesNonObjptrs;
-    f.end = f.cur + numObjptrs * OBJPTR_SIZE;
-  }
-  else if (SEQUENCE_TAG == tag && numObjptrs > 0) {
-    GC_sequenceLength numElements = getSequenceLength(p);
-    if (numElements > 0) {
-      size_t bytesPerElement = bytesNonObjptrs + numObjptrs * OBJPTR_SIZE;
-      f.cur += bytesNonObjptrs;
-      f.end += numElements * bytesPerElement;
-    }
-  }
-  else if (STACK_TAG == tag) {
-    GC_stack stack = (GC_stack)p;
-    assert(stack->used <= stack->reserved);
-    f.end = getStackBottom(s, stack);
-    f.cur = getStackTop(s, stack);
-  }
-  ME_push(st, f);
-}
-
-/* The next objptr field of an expanded frame, or NULL. Passes on the value
- * isObjptr accepted, as foreachObjptrInObject does. */
-static objptr *ME_nextField(GC_state s, struct ME_frame *f, objptr *op) {
-  while (f->cur != f->end) {
-    objptr *opp;
-    if (f->cur < f->end) {
-      opp = (objptr *) f->cur;
-      f->cur += OBJPTR_SIZE;
-      if (++(f->fieldIndex) == f->layout.object.numObjptrs) {
-        f->fieldIndex = 0;
-        /* Skip the non-pointers only if there is another sequence element. */
-        if (f->cur < f->end)
-          f->cur += f->layout.object.bytesNonObjptrs;
-      }
-    }
-    else {
-      if (0 == f->fieldIndex) {
-        GC_returnAddress ret = *(GC_returnAddress *)(f->cur - GC_RETURNADDRESS_SIZE);
-        f->layout.frameIndex = getFrameIndexFromReturnAddress(s, ret);
-      }
-      GC_frameInfo frameInfo = getFrameInfoFromFrameIndex(s, f->layout.frameIndex);
-      GC_frameOffsets offsets = frameInfo->offsets;
-      pointer bottom = f->cur - frameInfo->size;
-      assert(bottom >= f->end);
-      if (f->fieldIndex == offsets[0]) {
-        f->cur = bottom;
-        f->fieldIndex = 0;
-        continue;
-      }
-      opp = (objptr *) (bottom + offsets[++(f->fieldIndex)]);
-    }
-    objptr value = *opp;
-    if (isObjptr(value)) {
-      *op = value;
-      return opp;
-    }
-  }
-  return NULL;
-}
-
 #if ASSERT
+/* On an explicit work list, like make_entangled: recursion overflows a
+ * worker's C stack on a long immutable structure. The metadata of an object
+ * on the list is its unpin depth, which what it reaches must not exceed. */
 void traverseAndCheck(
   GC_state s,
-  objptr *opp,
+  __attribute__((unused)) objptr *opp,
   objptr op,
   void *rawArgs)
 {
-  struct ME_stack st;
-  ME_init(&st);
-  ME_pushVisit(&st, opp, op, *(uint32_t*)rawArgs);
+  uint32_t requiredUnpinDepth = *(uint32_t*)rawArgs;
+  struct PO_workList worklist;
+  bool started = false;
 
-  while (st.size > 0) {
-    struct ME_frame *top = &(st.frames[st.size - 1]);
-    if (top->expanded) {
-      objptr field = BOGUS_OBJPTR;
-      objptr *fieldp = ME_nextField(s, top, &field);
-      if (NULL == fieldp)
-        st.size--;
-      else
-        ME_pushVisit(&st, fieldp, field, top->childDepth);
-      continue;
-    }
-
-    struct ME_frame f = st.frames[--st.size];
-    objptr obj = f.ptr;
-    GC_header header = getHeader(objptrToPointer(obj, NULL));
-    pointer p = objptrToPointer (obj, NULL);
+  while (true) {
+    GC_header header = getHeader(objptrToPointer(op, NULL));
     assert (pinType(header) == PIN_ANY);
     assert (!isFwdHeader(header));
 
-    uint32_t requiredUnpinDepth = f.unpinDepth;
     uint32_t actualUnpinDepth = unpinDepthOfH(header);
-    uint32_t currentDepth = HM_getObjptrDepth(obj);
+    uint32_t currentDepth = HM_getObjptrDepth(op);
 
     assert (actualUnpinDepth <= requiredUnpinDepth);
 
@@ -465,17 +299,34 @@ void traverseAndCheck(
        * are required. (If this object is mutable and has a down-pointer, it might
        * be a suspect, but I don't need it to be a suspect for entanglement.)
        */
-      continue;
     }
     else if (isMutableH(s, header)) {
-      assert (ES_contains(NULL, obj));
+      assert (ES_contains(NULL, op));
     }
     else {
-      ME_pushExpanded(s, &st, f, p, actualUnpinDepth);
+      if (!started) {
+        PO_workList_init(s, &worklist, sizeof(uint32_t));
+        started = true;
+      }
+      *(uint32_t*)PO_workList_push(s, &worklist, op) = actualUnpinDepth;
     }
-  }
 
-  ME_free(&st);
+    if (!started)
+      return;
+
+    /* The next object to check. */
+    struct PO_workList_popResult r;
+    do {
+      PO_workList_pop(s, &worklist, &r);
+      if (PO_WORKLIST_EMPTY == r.kind) {
+        PO_workList_free(s, &worklist);
+        return;
+      }
+      if (PO_WORKLIST_FIELD == r.kind)
+        op = *(r.field);
+    } while (PO_WORKLIST_FIELD != r.kind || !isObjptr(op));
+    requiredUnpinDepth = *(uint32_t*)r.meta;
+  }
 }
 #else
 inline void traverseAndCheck(
@@ -495,14 +346,40 @@ static inline objptr getRacyFwdPtr(pointer p) {
   return pointerToObjptr(p, NULL);
 }
 
-/* make_entangled's last steps for each object it visits. */
+/* What make_entangled knows about an object it visits; the metadata of the
+ * objects on its work list. */
+struct ME_visit {
+  objptr *opp;          /* where the pointer to the object is */
+  uint32_t unpinDepth;  /* the unpin depth the object must have */
+  uint32_t childDepth;  /* the unpin depth what it reaches must have */
+  bool addToRemSet;     /* the root, and only if mea->firstCall */
+};
+
+/* Pins the object, if it needs it, once what it reaches is pinned. */
 static void ME_finish(
   GC_state s,
-  struct ME_frame *f,
+  struct ME_visit *v,
   objptr ptr,
-  objptr new_ptr,
+  bool needsPin,
   bool mutable)
 {
+  objptr new_ptr;
+  if (needsPin) {
+    bool headerChange = false, pinChange = false;
+    HM_chunk chunk = HM_getChunkOf(objptrToPointer(ptr, NULL));
+    new_ptr = pinObjectInfo(s, ptr, v->unpinDepth, PIN_ANY, &headerChange, &pinChange);
+    assert(pinType(getHeader(objptrToPointer(new_ptr, NULL))) == PIN_ANY);
+    if (pinChange && v->addToRemSet)
+    {
+      struct HM_remembered remElem_ = {.object = new_ptr, .from = BOGUS_OBJPTR};
+      HM_HH_rememberAtLevel(s, HM_getLevelHead(chunk), &(remElem_), true);
+      assert (HM_HH_getDepth(HM_getLevelHead(chunk)) != 1);
+    }
+  }
+  else {
+    new_ptr = getRacyFwdPtr(objptrToPointer(ptr, NULL));
+  }
+
   assert(!hasFwdPtr(objptrToPointer(new_ptr, NULL)));
   assert(isPinned(new_ptr));
 
@@ -510,17 +387,17 @@ static void ME_finish(
     // Help LGC move along--because this reader might traverse this pointer
     // and it shouldn't see the forwarded one
     assert(hasFwdPtr(objptrToPointer(ptr, NULL)));
-    *(f->opp) = new_ptr;
+    *(v->opp) = new_ptr;
   }
 
   if (mutable && !ES_contains(NULL, new_ptr)) {
     HM_HierarchicalHeap lcaHeap =
-      HM_HH_getHeapAtDepth(s, getThreadCurrent(s), f->unpinDepth);
+      HM_HH_getHeapAtDepth(s, getThreadCurrent(s), v->unpinDepth);
     ES_add(s, HM_HH_getSuspects(lcaHeap), new_ptr);
     assert(ES_contains(NULL, new_ptr));
   }
 
-  uint32_t requiredUnpinDepth = f->unpinDepth;
+  uint32_t requiredUnpinDepth = v->unpinDepth;
   traverseAndCheck(s, &new_ptr, new_ptr, &requiredUnpinDepth);
 
   assert (!mutable || ES_contains(NULL, new_ptr));
@@ -531,80 +408,65 @@ static void ME_finish(
  * immutable object is pinned only after what it reaches: a reader that finds
  * it pinned looks no further.
  *
- * Not inlined: its stack would make manage_entangled's frame about 3 KiB on
- * every call.
+ * The work list is made for the first object that has to be walked, so that
+ * the other calls don't allocate a chunk.
  */
-static __attribute__((noinline)) void make_entangled(
+static void make_entangled(
   GC_state s,
   objptr *rootp,
   struct ManageEntangledArgs *mea)
 {
-  struct ME_stack st;
-  ME_init(&st);
-  ME_pushVisit(&st, rootp, *rootp, mea->unpinDepth);
-  st.frames[0].addToRemSet = mea->firstCall;
+  struct PO_workList worklist;
+  bool started = false;
+  objptr ptr = *rootp;
+  struct ME_visit v =
+    {.opp = rootp, .unpinDepth = mea->unpinDepth,
+     .childDepth = mea->unpinDepth, .addToRemSet = mea->firstCall};
 
-  while (st.size > 0) {
-    struct ME_frame *top = &(st.frames[st.size - 1]);
-    bool headerChange = false, pinChange = false;
-    objptr new_ptr;
-
-    if (top->expanded) {
-      objptr field = BOGUS_OBJPTR;
-      objptr *fieldp = ME_nextField(s, top, &field);
-      if (NULL != fieldp) {
-        ME_pushVisit(&st, fieldp, field, top->childDepth);
-        continue;
-      }
-
-      /* All its fields are visited: pin the object itself. */
-      struct ME_frame f = st.frames[--st.size];
-      objptr ptr = f.ptr;
-      HM_chunk chunk = HM_getChunkOf(objptrToPointer(ptr, NULL));
-      new_ptr = pinObjectInfo(s, ptr, f.unpinDepth, PIN_ANY, &headerChange, &pinChange);
-      assert(pinType(getHeader(objptrToPointer(new_ptr, NULL))) == PIN_ANY);
-      if (pinChange && f.addToRemSet) {
-        struct HM_remembered remElem_ = {.object = new_ptr, .from = BOGUS_OBJPTR};
-        HM_HH_rememberAtLevel(s, HM_getLevelHead(chunk), &(remElem_), true);
-        assert (HM_HH_getDepth(HM_getLevelHead(chunk)) != 1);
-      }
-      ME_finish(s, &f, ptr, new_ptr, false);
-      continue;
-    }
-
-    struct ME_frame f = st.frames[--st.size];
-    objptr ptr = f.ptr;
-    pointer p_ptr = objptrToPointer(ptr, NULL);
-    HM_chunk chunk = HM_getChunkOf(p_ptr);
-    GC_header header = getRacyHeader(p_ptr);
+  while (true) {
+    GC_header header = getRacyHeader(objptrToPointer(ptr, NULL));
     assert(!isFwdHeader(header));
     bool mutable = isMutableH(s, header);
+    bool needsPin =
+      pinType(header) != PIN_ANY || unpinDepthOfH(header) > v.unpinDepth;
 
-    if (pinType(header) != PIN_ANY || unpinDepthOfH(header) > f.unpinDepth) {
-      if (mutable) {
-        new_ptr = pinObjectInfo(s, ptr, f.unpinDepth, PIN_ANY, &headerChange, &pinChange);
-        if (pinChange && f.addToRemSet) {
-          struct HM_remembered remElem_ = {.object = new_ptr, .from = BOGUS_OBJPTR};
-          HM_HH_rememberAtLevel(s, HM_getLevelHead(chunk), &(remElem_), true);
-          assert (HM_HH_getDepth(HM_getLevelHead(chunk)) != 1);
-        }
-        ME_finish(s, &f, ptr, new_ptr, true);
+    if (needsPin && !mutable) {
+      /* The unpin depth of what's reachable may be smaller. */
+      v.childDepth = pinType(header) == PIN_NONE
+        ? v.unpinDepth
+        : min(v.unpinDepth, unpinDepthOfH(header));
+      if (!started) {
+        PO_workList_init(s, &worklist, sizeof(struct ME_visit));
+        started = true;
       }
-      else {
-        /* The unpin depth of what's reachable may be smaller. */
-        ME_pushExpanded(s, &st, f, p_ptr,
-                        pinType(header) == PIN_NONE
-                        ? f.unpinDepth
-                        : min(f.unpinDepth, unpinDepthOfH(header)));
-      }
+      *(struct ME_visit *)PO_workList_push(s, &worklist, ptr) = v;
     }
     else {
-      new_ptr = getRacyFwdPtr(p_ptr);
-      ME_finish(s, &f, ptr, new_ptr, mutable);
+      ME_finish(s, &v, ptr, needsPin, mutable);
     }
-  }
 
-  ME_free(&st);
+    if (!started)
+      return;
+
+    /* The next object to visit. */
+    struct PO_workList_popResult r;
+    do {
+      PO_workList_pop(s, &worklist, &r);
+      if (PO_WORKLIST_EMPTY == r.kind) {
+        PO_workList_free(s, &worklist);
+        return;
+      }
+      if (PO_WORKLIST_FINISH == r.kind)
+        ME_finish(s, (struct ME_visit *)r.meta, r.op, true, false);
+      else
+        ptr = *(r.field);
+    } while (PO_WORKLIST_FIELD != r.kind || !isObjptr(ptr));
+
+    v.opp = r.field;
+    v.unpinDepth = ((struct ME_visit *)r.meta)->childDepth;
+    v.childDepth = v.unpinDepth;
+    v.addToRemSet = false;
+  }
 }
 
 

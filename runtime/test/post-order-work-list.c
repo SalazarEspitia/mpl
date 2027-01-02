@@ -73,6 +73,8 @@ enum {
   T_VEC,       // sequence of 1 objptr per cell
   T_VEC2,      // sequence with cells of 8 bytes of data and 2 objptrs
   T_BYTES,     // sequence with no objptrs (e.g., a string)
+  T_WEAK,      // weak: 8 bytes of data (its link), then 1 objptr
+  T_WEAK_GONE, // weak, gone: no objptrs
   NUM_TYPES
 };
 
@@ -84,6 +86,8 @@ static struct GC_objectType objectTypes[NUM_TYPES] = {
   [T_VEC]    = { .tag = SEQUENCE_TAG, .hasIdentity = FALSE, .bytesNonObjptrs = 0, .numObjptrs = 1 },
   [T_VEC2]   = { .tag = SEQUENCE_TAG, .hasIdentity = FALSE, .bytesNonObjptrs = 8, .numObjptrs = 2 },
   [T_BYTES]  = { .tag = SEQUENCE_TAG, .hasIdentity = FALSE, .bytesNonObjptrs = 1, .numObjptrs = 0 },
+  [T_WEAK]   = { .tag = WEAK_TAG,     .hasIdentity = FALSE, .bytesNonObjptrs = 8, .numObjptrs = 1 },
+  [T_WEAK_GONE] = { .tag = WEAK_TAG,  .hasIdentity = FALSE, .bytesNonObjptrs = 16, .numObjptrs = 0 },
 };
 
 /* Frame layouts for fake stacks. A frame of size n occupies
@@ -740,6 +744,31 @@ int main(int argc, char **argv) {
 
   /* 2. The hand-built mixed graph. */
   compareWithRecursion(s, buildMixedGraph(), "mixed graph");
+
+  /* Weak objects, whose objptr is a field like any other. Not through
+   * compareWithRecursion: CC_workList doesn't handle them. */
+  {
+    startGraph(1 << 22);
+    size_t leaf = newObj(T_LEAF, 0);
+    size_t pair = newObj(T_PAIR, 0);
+    setField(pair, 0, leaf);
+    size_t weak = newObj(T_WEAK, 0);
+    setField(weak, 0, pair);
+    size_t root = newObj(T_TRIPLE, 0);
+    setField(root, 0, weak);
+    setField(root, 1, newObj(T_WEAK_GONE, 0));
+    setField(root, 2, newObj(T_WEAK, 0));
+
+    Trace expected = {0}, got = {0};
+    recursiveTraversal(&expected, root, TRUE);
+    struct PO_workList w;
+    PO_workList_init(s, &w, 24);
+    postOrderTraversal(s, &w, root, &got, 0);
+    sameTrace(&got, &expected, "weak objects");
+    PO_workList_free(s, &w);
+    free(got.ev);
+    free(expected.ev);
+  }
 
   /* 3. Random graphs. */
   for (uint64_t seed = 1; seed <= 300; seed++) {
