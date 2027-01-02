@@ -385,6 +385,7 @@ structure Thread =
 
       val setDepth = _import "GC_HH_setDepth" runtime private: GCState.t * thread * Word32.word -> unit;
       val setMinLocalCollectionDepth = _import "GC_HH_setMinLocalCollectionDepth" runtime private: GCState.t * thread * Word32.word -> unit;
+      val getMinLocalCollectionDepth = _import "GC_HH_getMinLocalCollectionDepth" runtime private: GCState.t * thread -> Word32.word;
       val mergeThreads = _import "GC_HH_mergeThreads" runtime private: GCState.t * thread * thread -> unit;
       val promoteChunks = _import "GC_HH_promoteChunks" runtime private: GCState.t * thread -> unit;
       val clearSuspectsAtDepth = _import "GC_HH_clearSuspectsAtDepth" runtime private: 
