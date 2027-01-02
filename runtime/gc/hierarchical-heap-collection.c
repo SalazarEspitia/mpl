@@ -226,7 +226,9 @@ void HM_HHC_collectLocal(GC_state s, uint32_t desiredScope)
     return;
   }
 
-  uint64_t topval = *(uint64_t *)objptrToPointer(s->wsQueueTop, NULL);
+  /* Relaxed: thieves CAS top; used only in the logs below. */
+  uint64_t topval = __atomic_load_n(
+    (uint64_t *)objptrToPointer(s->wsQueueTop, NULL), __ATOMIC_RELAXED);
   uint32_t potentialLocalScope = UNPACK_IDX(topval);
   uint32_t originalLocalScope = pollCurrentLocalScope(s);
 
