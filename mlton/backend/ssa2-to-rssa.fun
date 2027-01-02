@@ -178,6 +178,28 @@ structure CFunction =
           symbolScope = Private,
           target = Direct "GC_writeBarrier"}
 
+      (* The write barrier, then a release store of src into dst. *)
+      fun writeBarrierStore {obj, dst, src} =
+        T {args = Vector.new4 (Type.gcState(), obj, dst, src),
+           convention = Cdecl,
+           inline = false,
+           kind = Kind.Runtime {bytesNeeded = NONE,
+                                ensuresBytesFree = NONE,
+                                mayGC = false,
+                                maySwitchThreadsFrom = false,
+                                maySwitchThreadsTo = false,
+                                modifiesFrontier = true,
+                                readsStackTop = false,
+                                writesStackTop = false},
+           prototype = (Vector.new4 (CType.gcState,
+                                     CType.objptr,
+                                     CType.cpointer,
+                                     CType.objptr),
+                        NONE),
+          return = Type.unit,
+          symbolScope = Private,
+          target = Direct "GC_writeBarrierStore"}
+
       fun readBarrier {return, obj, field} =
         T {args = Vector.new3 (Type.gcState(), obj, field),
            convention = Cdecl,
@@ -1200,14 +1222,16 @@ fun convert (program as S.Program.T {functions, globals, main, ...},
                                       adds (ss' @ [theMove])
                                     else
                                       let
+                                        (* The runtime stores src after the barrier, as a release store:
+                                         * the read barrier's fast path (below) relies on that order. *)
                                         val args = Vector.new4 (GCState, Base.object baseOp, Operand.Address dst, src)
-                                        val func = CFunction.writeBarrier
+                                        val func = CFunction.writeBarrierStore
                                           {obj = Operand.ty (Base.object baseOp),
                                            dst = Operand.ty (Operand.Address dst),
                                            src = Operand.ty src}
                                       in
                                         split
-                                        (Vector.new0 (), Kind.CReturn {func = func}, theMove :: ss,
+                                        (Vector.new0 (), Kind.CReturn {func = func}, ss,
                                          fn l =>
                                          (ss',
                                           Transfer.CCall {args = args,
@@ -1984,10 +2008,10 @@ fun convert (program as S.Program.T {functions, globals, main, ...},
                                                 (ss'', Bind stuff) => (ss'', stuff)
                                               | _ => Error.bug "SsaToRssa.translateStatementsTransfer: Select with read barrier: no final Bind statement"
                                             (* optimistically perform the read first, as an acquire load, so the
-                                             * suspect-bit test below can't be done first. A writer sets the bit
-                                             * (in the write barrier's call) before it stores the field, so a reader
-                                             * that sees the new field sees the bit and takes the read barrier.
-                                             * Keep that order on the writer's side. *)
+                                             * suspect-bit test below can't be done first. A writer sets the bit, or
+                                             * finds it set, before it stores the field (a release store, or a
+                                             * compare-and-swap), so a reader that sees the new field sees the bit
+                                             * and takes the read barrier. Keep that order on the writer's side. *)
                                             val optVar = Var.newNoname ()
                                             val optVarOp = Operand.Var {var = optVar, ty = ty}
                                             val optRead = PrimApp {args = Vector.new1 (Operand.Address field),

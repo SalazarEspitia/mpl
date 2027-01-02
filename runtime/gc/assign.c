@@ -205,7 +205,7 @@ void Assignable_writeBarrier(
             dst, src);
       }
 
-      if (dd > 0 && !ES_contains(NULL, dst)) {
+      if (dd > 0 && !ES_containsAtomic(dst)) {
         HM_HierarchicalHeap dhh = HM_HH_getHeapAtDepth(s, getThreadCurrent(s), dd);
         ES_add(s, HM_HH_getSuspects(dhh), dst);
       }
@@ -228,5 +228,21 @@ void Assignable_writeBarrier(
 #endif
   }
 
+}
+
+/* The write barrier, then a release store of src into field, for a
+ * barriered update (ssa2-to-rssa.fun). The barrier sets dst's suspect bit
+ * or finds it set; the release store keeps that before the store, so the
+ * read barrier's fast path (an acquire load of the field) then sees the
+ * bit. A compare-and-swap calls Assignable_writeBarrier instead: its swap's
+ * store is a release. */
+void Assignable_writeBarrierStore(
+  GC_state s,
+  objptr dst,
+  objptr* field,
+  objptr src)
+{
+  Assignable_writeBarrier(s, dst, field, src);
+  __atomic_store_n(field, src, __ATOMIC_RELEASE);
 }
 

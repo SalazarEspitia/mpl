@@ -573,6 +573,7 @@ fun outputChunk (Chunk.T {blocks, chunkLabel, tempsMax},
                            (* static inline wrappers in c-chunk.h *)
                            "GC_readBarrier" => "Assignable_readBarrier"
                          | "GC_writeBarrier" => "Assignable_writeBarrier"
+                         | "GC_writeBarrierStore" => "Assignable_writeBarrierStore"
                          | _ => libm name)))
                 | Indirect => emit (I.CallInd (Q r10))
             val () = afterCall ()

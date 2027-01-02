@@ -18,6 +18,10 @@ PRIVATE void Assignable_writeBarrier(
   GC_state s, objptr dst, objptr* field, objptr src
   );
 
+PRIVATE void Assignable_writeBarrierStore(
+  GC_state s, objptr dst, objptr* field, objptr src
+  );
+
 PRIVATE objptr Assignable_readBarrier(
   GC_state s, objptr dst, objptr* field
   );
